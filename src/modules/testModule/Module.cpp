@@ -77,6 +77,7 @@ Module::Module()
       _testModuleCounter(nullptr),
       _textManager(nullptr),
       _draggingScrollbar(false),
+      _loggedGPUCounter(false),
       _wheelAccumulator(0) {
   _stateBuffer.Pending()->Text.AddLine("MGDF functional test suite started");
 }
@@ -175,23 +176,100 @@ BOOL Module::RTBeforeFirstDraw(IMGDFRenderHost* host) {
   ComObject<IMGDFMetric> gauge;
   host->CreateGaugeMetric("text_rendering", "Text rendering time",
                           gauge.Assign());
-  // GPU counters are not implemented yet, so this counter may be null
   host->CreateGPUCounter(gauge, _textManagerCounter.Assign());
   return true;
 }
 
+bool Module::RTInitFrameResources(IMGDFRenderHost* host,
+                                  const MGDFFrameInfo& frame) {
+  if (_commandList) {
+    return true;
+  }
+  host->GetD3D12Device(_device.Assign());
+  host->GetDirectQueue(_directQueue.Assign());
+  _frameAllocators.resize(frame.FramesInFlight);
+  for (auto& allocator : _frameAllocators) {
+    if (FAILED(_device->CreateCommandAllocator(
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            IID_PPV_ARGS(allocator.Assign())))) {
+      host->Log("TestModule", "Unable to create command allocator",
+                MGDF_LOG_ERROR);
+      return false;
+    }
+  }
+  if (FAILED(_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                        _frameAllocators[0], nullptr,
+                                        IID_PPV_ARGS(_commandList.Assign())))) {
+    host->Log("TestModule", "Unable to create command list", MGDF_LOG_ERROR);
+    return false;
+  }
+  _commandList->Close();
+  return true;
+}
+
 BOOL Module::RTDraw(IMGDFRenderHost* host, double alpha) {
-  std::ignore = host;
+  MGDFFrameInfo frame;
+  host->GetCurrentFrame(&frame);
+  if (!RTInitFrameResources(host, frame)) {
+    return false;
+  }
+
+  // this slots fence has completed, so its allocator can be reused
+  const auto& allocator = _frameAllocators[frame.FrameSlot];
+  if (FAILED(allocator->Reset()) ||
+      FAILED(_commandList->Reset(allocator, nullptr))) {
+    return false;
+  }
+
+  {
+    // time the backbuffer clear with a GPU counter; the scope must be
+    // released before the command list is closed
+    ComObject<IMGDFPerformanceCounterScope> counterScope;
+    if (_textManagerCounter) {
+      _textManagerCounter->Begin(nullptr, _commandList, counterScope.Assign());
+    }
+
+    D3D12_RESOURCE_BARRIER barrier{
+        .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+        .Transition = {.pResource = frame.BackBuffer,
+                       .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                       .StateBefore = D3D12_RESOURCE_STATE_PRESENT,
+                       .StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET}};
+    _commandList->ResourceBarrier(1, &barrier);
+
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    _commandList->ClearRenderTargetView(frame.BackBufferRTV, black, 0, nullptr);
+
+    std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    _commandList->ResourceBarrier(1, &barrier);
+  }
+
+  if (FAILED(_commandList->Close())) {
+    return false;
+  }
+  ID3D12CommandList* lists[] = {_commandList};
+  _directQueue->ExecuteCommandLists(1, lists);
+
   std::shared_ptr<TestState> state = _stateBuffer.Interpolate(alpha);
   if (state) {
     _textManager->SetState(state->Text);
-    return _textManager->DrawText();
+    _textManager->DrawText();
   }
-  return false;
+  return true;
 }
 
 BOOL Module::RTAfterPresent(IMGDFRenderHost* host) {
-  std::ignore = host;
+  // log the first published GPU counter sample to verify that timestamps
+  // flow through resolve/readback end to end
+  if (!_loggedGPUCounter && _textManagerCounter) {
+    const double average = _textManagerCounter->GetAverageValue();
+    if (average > 0) {
+      _loggedGPUCounter = true;
+      std::ostringstream oss;
+      oss << "GPU counter recorded an average sample of " << average << "s";
+      host->Log("TestModule", oss.str().c_str(), MGDF_LOG_LOW);
+    }
+  }
   return true;
 }
 
@@ -210,6 +288,10 @@ BOOL Module::RTBeforeBackBufferChange(IMGDFRenderHost* host) {
 BOOL Module::RTBeforeDeviceReset(IMGDFRenderHost* host) {
   std::ignore = host;
   _textManager->BeforeDeviceReset();
+  _commandList.Clear();
+  _frameAllocators.clear();
+  _directQueue.Clear();
+  _device.Clear();
   return true;
 }
 
@@ -222,6 +304,10 @@ void Module::RTShutDown(IMGDFRenderHost* host) {
   std::ignore = host;
   _textManagerCounter.Clear();
   _textManager.reset();
+  _commandList.Clear();
+  _frameAllocators.clear();
+  _directQueue.Clear();
+  _device.Clear();
 }
 
 void Module::Panic() {}

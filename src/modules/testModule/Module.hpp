@@ -76,12 +76,19 @@ class Module : public ComBase<IMGDFModule> {
   void __stdcall Panic() final;
 
  private:
+  bool RTInitFrameResources(IMGDFRenderHost *host, const MGDFFrameInfo &frame);
+
   TestResults _results;
   bool _finalResult;
   std::list<std::unique_ptr<TestModule>> _testModules;
   std::list<std::unique_ptr<TestModule>>::iterator _currentModule;
   BufferedGameState<TestState> _stateBuffer;
   std::unique_ptr<TextManager> _textManager;
+  ComObject<ID3D12Device10> _device;
+  ComObject<ID3D12CommandQueue> _directQueue;
+  std::vector<ComObject<ID3D12CommandAllocator>> _frameAllocators;
+  ComObject<ID3D12GraphicsCommandList> _commandList;
+  bool _loggedGPUCounter;
   ComObject<IMGDFGPUCounter> _textManagerCounter;
   ComObject<IMGDFPerformanceCounter> _testModuleCounter;
   ComObject<IMGDFInputManager> _input;

@@ -64,7 +64,8 @@ class Host : public IMGDFRenderHost, public IMGDFSimHost {
   void RTSetDevices(const ComObject<ID3D12Device10> &device,
                     const ComObject<ID3D12CommandQueue> &directQueue,
                     const ComObject<ID3D12CommandQueue> &computeQueue,
-                    const ComObject<ID3D12CommandQueue> &copyQueue);
+                    const ComObject<ID3D12CommandQueue> &copyQueue,
+                    UINT32 framesInFlight);
   void RTSetFrameFence(const ComObject<ID3D12Fence> &fence);
   void RTSetCurrentFrame(const MGDFFrameInfo &frame);
   void RTSetBackBufferDescription(const D3D12_RESOURCE_DESC &desc);
@@ -179,6 +180,7 @@ class Host : public IMGDFRenderHost, public IMGDFSimHost {
   ComObject<Debug> _debugOverlay;
   ComObject<Game> _game;
   ComObject<Timer> _timer;
+  GPUCounterManager _gpuCounters;
   ComObject<RenderSettingsManager> _renderSettings;
   ComObject<StatisticsManager> _stats;
 

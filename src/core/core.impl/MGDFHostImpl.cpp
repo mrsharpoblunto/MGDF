@@ -297,6 +297,7 @@ void Host::RTBeforeDeviceReset() {
     }
   }
   ::SecureZeroMemory(&_currentFrame, sizeof(MGDFFrameInfo));
+  _gpuCounters.RTReset();
   _frameFence.Clear();
   _directQueue.Clear();
   _computeQueue.Clear();
@@ -327,6 +328,7 @@ void Host::RTShutDown() {
   // uninitialize D3D (and report any remaining live objects in debug builds)
   // before this host is destroyed
   ::SecureZeroMemory(&_currentFrame, sizeof(MGDFFrameInfo));
+  _gpuCounters.RTReset();
   _frameFence.Clear();
   _directQueue.Clear();
   _computeQueue.Clear();
@@ -337,7 +339,8 @@ void Host::RTShutDown() {
 void Host::RTSetDevices(const ComObject<ID3D12Device10> &d3d12Device,
                         const ComObject<ID3D12CommandQueue> &directQueue,
                         const ComObject<ID3D12CommandQueue> &computeQueue,
-                        const ComObject<ID3D12CommandQueue> &copyQueue) {
+                        const ComObject<ID3D12CommandQueue> &copyQueue,
+                        UINT32 framesInFlight) {
   LOG("Initializing render settings...", MGDF_LOG_LOW);
   _renderSettings->InitFromDevice(d3d12Device);
 
@@ -346,6 +349,8 @@ void Host::RTSetDevices(const ComObject<ID3D12Device10> &d3d12Device,
     auto game = _game.As<IMGDFGame>();
     _renderSettings->LoadPreferences(game);
   }
+
+  _gpuCounters.RTInitFromDevice(d3d12Device, directQueue, framesInFlight);
 
   _directQueue = directQueue;
   _computeQueue = computeQueue;
@@ -359,6 +364,9 @@ void Host::RTSetFrameFence(const ComObject<ID3D12Fence> &fence) {
 
 void Host::RTSetCurrentFrame(const MGDFFrameInfo &frame) {
   _currentFrame = frame;
+  // the frame loop has already waited on this slots fence, so any GPU
+  // counter results from its previous frame are ready to publish
+  _gpuCounters.RTBeginFrame(frame.FrameSlot);
 }
 
 void Host::RTSetBackBufferDescription(const D3D12_RESOURCE_DESC &desc) {
@@ -380,6 +388,9 @@ void Host::RTAfterPresent() {
       FATALERROR(this, "Error in after present in module");
     }
   }
+  // resolve this frames GPU counter queries before the framework signals
+  // the frame fence so the readback is complete when the slot is reused
+  _gpuCounters.RTEndFrame();
 }
 
 void Host::RTBeforeBackBufferChange() {
@@ -529,10 +540,7 @@ HRESULT Host::CreateCPUCounter(IMGDFMetric *metric,
 }
 
 HRESULT Host::CreateGPUCounter(IMGDFMetric *metric, IMGDFGPUCounter **counter) {
-  // TODO(dx12): implement via timestamp query heaps
-  std::ignore = metric;
-  std::ignore = counter;
-  return E_NOTIMPL;
+  return _gpuCounters.CreateGPUCounter(metric, counter);
 }
 
 HRESULT Host::CreateCounterMetric(const small *name, const small *description,

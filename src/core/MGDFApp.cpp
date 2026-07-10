@@ -81,7 +81,8 @@ void MGDFApp::RTOnInitDevices(const ComObject<ID3D12Device10> &d3dDevice,
                               const ComObject<ID3D12CommandQueue> &copyQueue,
                               const ComObject<ID3D12Fence> &frameFence) {
   _ASSERTE(d3dDevice);
-  _host->RTSetDevices(d3dDevice, directQueue, computeQueue, copyQueue);
+  _host->RTSetDevices(d3dDevice, directQueue, computeQueue, copyQueue,
+                      FRAMES_IN_FLIGHT);
   _host->RTSetFrameFence(frameFence);
 }
 
