@@ -297,6 +297,7 @@ void Host::RTBeforeDeviceReset() {
     }
   }
   ::SecureZeroMemory(&_currentFrame, sizeof(MGDFFrameInfo));
+  _d3d11On12.RTReset();
   _gpuCounters.RTReset();
   _frameFence.Clear();
   _directQueue.Clear();
@@ -328,6 +329,7 @@ void Host::RTShutDown() {
   // uninitialize D3D (and report any remaining live objects in debug builds)
   // before this host is destroyed
   ::SecureZeroMemory(&_currentFrame, sizeof(MGDFFrameInfo));
+  _d3d11On12.RTReset();
   _gpuCounters.RTReset();
   _frameFence.Clear();
   _directQueue.Clear();
@@ -400,6 +402,7 @@ void Host::RTBeforeBackBufferChange() {
       FATALERROR(this, "Error handling before back buffer change in module");
     }
   }
+  _d3d11On12.RTReleaseBackBuffers();
 }
 
 void Host::RTBackBufferChange() {
@@ -446,15 +449,14 @@ void Host::GetRenderSettings(IMGDFRenderSettingsManager **settings) {
 }
 
 HRESULT Host::BeginD2DDraw(ID2D1DeviceContext **context) {
-  // TODO(dx12): implement via D3D11On12
-  std::ignore = context;
-  return E_NOTIMPL;
+  // only valid on the render thread once all D3D12 command lists for the
+  // frame have been submitted and the backbuffer is back in PRESENT state
+  return _d3d11On12.RTBeginDraw(_d3d12Device, _directQueue, _currentFrame,
+                                _renderSettings->GetCurrentOutputDPI(),
+                                context);
 }
 
-HRESULT Host::EndD2DDraw() {
-  // TODO(dx12): implement via D3D11On12
-  return E_NOTIMPL;
-}
+HRESULT Host::EndD2DDraw() { return _d3d11On12.RTEndDraw(); }
 
 void Host::FatalError(const char *sender, const char *message) {
   std::lock_guard<std::mutex> lock(_mutex);

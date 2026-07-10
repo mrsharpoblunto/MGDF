@@ -40,6 +40,7 @@ class MGDFApp : public D3DAppFramework {
       ULONG currentSDRWhiteLevel,
       const std::vector<DXGI_MODE_DESC1> &primaryOutputModes) final;
   bool RTOnDraw() final;
+  void RTOnBeforePresent() final;
   void RTOnAfterPresent() final;
 
   void STOnUpdateSim() final;
@@ -59,6 +60,7 @@ class MGDFApp : public D3DAppFramework {
  private:
   void RTDrawSystemOverlay();
   void RTInitDirectWrite();
+  void RTInitBrushes();
 
   bool _stInitialized;
   std::unique_ptr<FrameLimiter> _stFrameLimiter;
@@ -68,6 +70,9 @@ class MGDFApp : public D3DAppFramework {
   LARGE_INTEGER _rtStart;
   LARGE_INTEGER _rtActiveEnd;
   ULONG _sdrReferenceWhiteLevel;
+  ComObject<ID2D1DeviceContext> _rtD2dContext;
+  ComObject<ID2D1SolidColorBrush> _rtWhiteBrush;
+  ComObject<ID2D1SolidColorBrush> _rtBlackBrush;
   ComObject<IDWriteFactory1> _rtDWriteFactory;
   ComObject<IDWriteTextFormat> _rtTextFormat;
   std::unique_ptr<TextStream> _rtTextStream;

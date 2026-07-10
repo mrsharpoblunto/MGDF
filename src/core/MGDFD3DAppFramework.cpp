@@ -1121,6 +1121,11 @@ INT32 D3DAppFramework::Run() {
               RTFallbackClear();
             }
 
+            // any system overlay is drawn after all module and fallback
+            // clear work has been submitted, but before the frame is
+            // presented
+            RTOnBeforePresent();
+
             if (RTPresent()) {
               RTOnAfterPresent();
 

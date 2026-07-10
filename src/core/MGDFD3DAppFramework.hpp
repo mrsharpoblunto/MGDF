@@ -65,6 +65,7 @@ class D3DAppFramework {
   virtual void RTOnResize(UINT32 width, UINT32 height) = 0;
   virtual bool RTVSyncEnabled() const = 0;
   virtual bool RTOnDraw() = 0;
+  virtual void RTOnBeforePresent() = 0;
   virtual void RTOnAfterPresent() = 0;
   virtual bool RTIsBackBufferChangePending() = 0;
 

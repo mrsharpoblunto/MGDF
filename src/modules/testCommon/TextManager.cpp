@@ -166,7 +166,6 @@ bool TextManager::InitD2DResources(
 }
 
 bool TextManager::DrawText() {
-  // d2d drawing is unavailable until the host implements it via D3D11On12
   ComObject<ID2D1DeviceContext> context;
   if (FAILED(_renderHost->BeginD2DDraw(context.Assign()))) {
     return false;

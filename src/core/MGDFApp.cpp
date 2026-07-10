@@ -136,6 +136,9 @@ bool MGDFApp::OnInitWindow(RECT &window) {
 
 void MGDFApp::RTOnBeforeDeviceReset() {
   RTOnBeforeBackBufferChange();
+  _rtWhiteBrush.Clear();
+  _rtBlackBrush.Clear();
+  _rtD2dContext.Clear();
   _rtTextLayout.Clear();
   _rtTextStream.reset();
   _rtTextFormat.Clear();
@@ -204,19 +207,102 @@ bool MGDFApp::RTOnDraw() {
   _rtStart = currentTime;
 
   _host->RTSetCurrentFrame(RTGetFrameInfo());
-  const bool drew = _host->RTDraw(elapsedTime);
+  return _host->RTDraw(elapsedTime);
+}
 
+void MGDFApp::RTOnBeforePresent() {
   if (_host->GetDebugImpl()->IsShown()) {
     RTDrawSystemOverlay();
   }
   _rtActiveEnd = _timer->GetCurrentTimeTicks();
-  return drew;
 }
 
 void MGDFApp::RTOnAfterPresent() { _host->RTAfterPresent(); }
 
 void MGDFApp::RTDrawSystemOverlay() {
-  // TODO(dx12): restore via D3D11On12
+  ComObject<ID2D1DeviceContext> context;
+  if (FAILED(_host->BeginD2DDraw(context.Assign()))) {
+    return;
+  }
+
+  MGDFOutputDisplayInfo info;
+  _host->GetRenderSettingsImpl()->GetCurrentOutputDisplayInfo(&info);
+
+  if (_sdrReferenceWhiteLevel != info.SDRWhiteLevel) {
+    _sdrReferenceWhiteLevel = info.SDRWhiteLevel;
+    TextStyle::SetSDRWhiteLevel(info.SDRWhiteLevel);
+    _rtWhiteBrush.Clear();
+    _rtBlackBrush.Clear();
+  }
+  if (_rtD2dContext != context) {
+    // the host recreated its D2D stack, so all brushes must be recreated
+    _rtD2dContext = context;
+    _rtWhiteBrush.Clear();
+    _rtBlackBrush.Clear();
+    if (_rtTextStream) {
+      _rtTextStream->ClearBrushes();
+    }
+  }
+  if (!_rtWhiteBrush || !_rtBlackBrush) {
+    RTInitBrushes();
+  }
+
+  _rtTextStream->ClearText();
+  _host->GetDebugImpl()->DumpInfo(_metrics, *_rtTextStream);
+
+  if (FAILED(_rtTextStream->GenerateLayout(
+          _rtD2dContext, _rtTextFormat,
+          static_cast<float>(_settings->GetScreenX()),
+          static_cast<float>(_settings->GetScreenY()), _rtTextLayout))) {
+    FATALERROR(_host, "Unable to create text layout");
+  }
+
+  ::SecureZeroMemory(&_rtTextMetrics, sizeof(_rtTextMetrics));
+  if (FAILED(_rtTextLayout->GetMetrics(&_rtTextMetrics))) {
+    FATALERROR(_host, "Unable to get text overhang metrics");
+  }
+
+  constexpr float margin = 5.0f;
+  const D2D1_ROUNDED_RECT rect{
+      .rect = {.left = margin,
+               .top = margin,
+               .right = (margin * 3) + _rtTextMetrics.width,
+               .bottom = (margin * 3) + _rtTextMetrics.height},
+      .radiusX = margin,
+      .radiusY = margin,
+  };
+  _ASSERTE(_rtBlackBrush);
+  _rtD2dContext->FillRoundedRectangle(&rect, _rtBlackBrush);
+  _ASSERTE(_rtWhiteBrush);
+  _rtD2dContext->DrawRoundedRectangle(&rect, _rtWhiteBrush);
+
+  const D2D_POINT_2F origin{
+      .x = 2 * margin,
+      .y = 2 * margin,
+  };
+  _rtD2dContext->DrawTextLayout(origin, _rtTextLayout, _rtWhiteBrush);
+
+  _host->EndD2DDraw();
+}
+
+void MGDFApp::RTInitBrushes() {
+  const float whiteScale = _sdrReferenceWhiteLevel / 1000.0f;
+
+  D2D1_COLOR_F color{.r = 1.0f * whiteScale,
+                     .g = 1.0f * whiteScale,
+                     .b = 1.0f * whiteScale,
+                     .a = 1.0f};
+  if (FAILED(_rtD2dContext->CreateSolidColorBrush(color,
+                                                  _rtWhiteBrush.Assign()))) {
+    FATALERROR(_host, "Unable to create white color brush");
+  }
+
+  color.r = color.g = color.b = 0.05f * whiteScale;
+  color.a = 0.85f;
+  if (FAILED(_rtD2dContext->CreateSolidColorBrush(color,
+                                                  _rtBlackBrush.Assign()))) {
+    FATALERROR(_host, "Unable to create black color brush");
+  }
 }
 
 std::pair<DXGI_FORMAT, DXGI_FORMAT> MGDFApp::RTOnBeforeEnumerateDisplayModes() {

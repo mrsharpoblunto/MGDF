@@ -12,6 +12,7 @@
 #include "../network/MGDFNetworkManagerComponent.hpp"
 #include "../storage/MGDFStorageFactoryComponent.hpp"
 #include "../vfs/MGDFReadOnlyVirtualFileSystemComponent.hpp"
+#include "MGDFD3D11On12Layer.hpp"
 #include "MGDFDebugImpl.hpp"
 #include "MGDFGameImpl.hpp"
 #include "MGDFHostMetrics.hpp"
@@ -191,6 +192,7 @@ class Host : public IMGDFRenderHost, public IMGDFSimHost {
   ComObject<ID3D12Fence> _frameFence;
   MGDFFrameInfo _currentFrame;
   D3D12_RESOURCE_DESC _backBufferDesc;
+  D3D11On12Layer _d3d11On12;
 
   std::mutex _mutex;
   MGDFVersion _version;
