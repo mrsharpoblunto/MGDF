@@ -99,6 +99,8 @@ class D3DAppFramework {
   void RTReinitD3D(const HWND window);
   void RTUninitD3D();
   void RTCreateSwapChain(const HWND window);
+  void RTSetExclusiveFullscreen();
+  void ApplyWindowMode(const HWND window, bool fullScreenBorderless);
   void RTReleaseBackBuffers();
   void RTResizeBackBuffer();
   bool RTAllowTearing();
