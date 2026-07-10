@@ -1,6 +1,6 @@
 import "oaidl.idl";
 import "ocidl.idl";
-import "d3d11.idl";
+import "d3d12.idl";
 import "dxgi.idl";
 
 cpp_quote("#ifdef __cplusplus") cpp_quote("}") cpp_quote("#endif")
@@ -449,6 +449,34 @@ typedef struct MGDFTags {
    */
   HRESULT
   Begin([in] const MGDFTags *tags, [out] IMGDFPerformanceCounterScope **scope);
+
+  /**
+  Get the average value recorded by this timer
+  \return the average value recorded by the timer
+  */
+  double GetAverageValue();
+};
+
+/**
+ A named performance counter that can be used to time the duration of GPU
+ work recorded into a command list. The results of these counters are shown
+ in the MGDF debug overlay (press ALT-F12 to see in game)
+ */
+[
+  uuid("A5680C88-E72F-41D5-95E8-82488C037CEF"), object,
+  local
+] interface IMGDFGPUCounter : IUnknown {
+  /**
+   Begin timing by creating a performance counter scope. The timing is recorded
+ at the point the scope is released
+  \param tags any tags to identify with this counter, pass NULL if no tags are to be included
+  \param list the command list the counters timestamps are recorded into
+  \param scope points to the performance counter scope created
+  \return S_OK if the the performance counter scope was created, otherwise will return an error code
+   */
+  HRESULT
+  Begin([in] const MGDFTags *tags, [in] ID3D12GraphicsCommandList *list,
+        [out] IMGDFPerformanceCounterScope **scope);
 
   /**
   Get the average value recorded by this timer
@@ -1891,11 +1919,51 @@ An interface for creating and managing a websocket server
 };
 
 /**
+Describes the current frame being rendered and the host managed backbuffer
+resources associated with it
+*/
+typedef struct MGDFFrameInfo {
+  /**
+  fence value this frame will signal after present
+  */
+  UINT64 FrameOrdinal;
+  /**
+  fence completed value observed at frame start
+  */
+  UINT64 CompletedOrdinal;
+  /**
+  FrameOrdinal % FramesInFlight
+  */
+  UINT32 FrameSlot;
+  UINT32 FramesInFlight;
+  /**
+  swapchain buffer index
+  */
+  UINT32 BackBufferIndex;
+  /**
+  the current backbuffer, in PRESENT state and valid only during RTDraw. Any
+  command lists rendering to it must transition it back to PRESENT state
+  before being executed
+  */
+  ID3D12Resource *BackBuffer;
+  D3D12_CPU_DESCRIPTOR_HANDLE BackBufferRTV;
+  D3D12_RESOURCE_DESC BackBufferDesc;
+} MGDFFrameInfo;
+
+/**
+The minimum device capabilities required by a module
+*/
+typedef struct MGDFDeviceCapabilities {
+  D3D_FEATURE_LEVEL MinFeatureLevel;
+  D3D_SHADER_MODEL MinShaderModel;
+} MGDFDeviceCapabilities;
+
+/**
 Provides an entrypoint for a module to interact with the MGDF host. Methods in
 this interface are safe to be used from any thread
 */
 [
-  uuid("B6FDBA44-D098-4EF7-AF79-7368FB85AA6C"), object,
+  uuid("45369A2A-07B9-4E4F-8B6B-AD51570100C2"), object,
   local
 ] interface IMGDFCommonHost : IMGDFLogger {
   /**
@@ -1939,13 +2007,7 @@ this interface are safe to be used from any thread
   get the direct3d device object from the host
   \param device the direct3d device object from the host
   */
-  void GetD3DDevice([out] ID3D11Device * *device);
-
-  /**
-  get the direct2d device object from the host
-  \param device the direct2d device object from the host
-  */
-  void GetD2DDevice([out] ID2D1Device * *device);
+  void GetD3D12Device([out] ID3D12Device10 * *device);
 
   /**
   get the onscreen debug overlay interface
@@ -2013,54 +2075,73 @@ this interface are safe to be used from any thread
  safe to be used ONLY from the render thread.
 */
 [
-  uuid("514EBD97-3C53-4235-90E1-7AD3B7F517BD"), object,
+  uuid("2F775A92-62F6-4DEA-BDCE-2EED66E39826"), object,
   local
 ] interface IMGDFRenderHost : IMGDFCommonHost {
   /**
-  set the current back buffer as the render target for the specified d2d
-  device context
-  \param context the d2d device context to set the render target for
-  \return true if the back buffer can be set as the render target for the device
-  context
+  get the direct command queue used to present the swapchain
+  \param queue the direct command queue
   */
-  BOOL SetBackBufferRenderTarget(ID2D1DeviceContext * context);
+  void GetDirectQueue([out] ID3D12CommandQueue * *queue);
 
   /**
-  Gets the current back buffer texture.
-  \param backbuffer the current back buffer texture. The pointer returned by this method
-  becomes invalid when the modules OnReset event is fired
+  get the async compute command queue
+  \param queue the compute command queue
   */
-  void GetBackBuffer([out] ID3D11Texture2D * *backbuffer);
+  void GetComputeQueue([out] ID3D12CommandQueue * *queue);
 
   /**
-  Gets the current depth stencil buffer texture.
-  \param stencilBuffer the current stencil buffer texture. The pointer returned by this method
-  becomes invalid when the modules OnReset event is fired
+  get the async copy command queue
+  \param queue the copy command queue
   */
-  void GetDepthStencilBuffer([out] ID3D11Texture2D * *stencilBuffer);
+  void GetCopyQueue([out] ID3D12CommandQueue * *queue);
 
   /**
-  Gets the description of the backbuffer and depthStencilBuffer textures.
-  \param backBufferDesc the backbuffer description to populate. If null is
-  passed, this field is not populated
-  \param depthStencilBufferDesc the backbuffer description to populate. If
-  null is passed, this field is not populated
+  Gets information about the frame currently being rendered. Only valid
+  inside RTDraw/RTAfterPresent
+  \param info the frame information to populate
   */
-  void GetBackBufferDescription(D3D11_TEXTURE2D_DESC * backBufferDesc,
-                                D3D11_TEXTURE2D_DESC * depthStencilBufferDesc);
+  void GetCurrentFrame([out] MGDFFrameInfo * info);
+
+  /**
+  get the fence signalled on the direct queue with a frames FrameOrdinal
+  after that frames present
+  \param fence the frame fence
+  */
+  void GetFrameFence([out] ID3D12Fence * *fence);
+
+  /**
+  Gets the description of the current backbuffer. Valid on the render thread
+  any time after the first swapchain creation
+  \param desc the backbuffer description to populate
+  */
+  void GetBackBufferDescription([out] D3D12_RESOURCE_DESC * desc);
 
   /**
    create a performance counter for profiling GPU time taken in DirectX API
    calls. When no longer used it should be Released
    \param metric the metric the counter should update
-   \param context the device context this counter measures
    \param counter points to the created counter
-   \return E_FAIL if GPU counters are unsupported (using D3D_FEATURE_LEVEL_9_3 or less)
-   otherwise returns S_OK
+   \return E_FAIL if GPU counters are unsupported, otherwise returns S_OK
    */
   HRESULT CreateGPUCounter([in] IMGDFMetric * metric,
-                           [in] ID3D11DeviceContext * context,
-                           [out] IMGDFPerformanceCounter * *counter);
+                           [out] IMGDFGPUCounter * *counter);
+
+  /**
+  Begin drawing Direct2D content to the current backbuffer. Must be paired
+  with a call to EndD2DDraw
+  \param context the d2d device context to draw with, targeting the current
+  backbuffer
+  \return S_OK if d2d drawing is available, otherwise an error code
+  */
+  HRESULT BeginD2DDraw([out] ID2D1DeviceContext * *context);
+
+  /**
+  Flush any Direct2D drawing to the current backbuffer that occurred after
+  the last BeginD2DDraw call
+  \return S_OK if d2d drawing is available, otherwise an error code
+  */
+  HRESULT EndD2DDraw();
 };
 
 /**
@@ -2251,7 +2332,7 @@ are safe to be used ONLY from the sim thread.
  The interface to be implemented by an MGDF game
 */
 [
-  uuid("08D1F4AD-366B-4659-B4A6-AA04B458D6DB"), object,
+  uuid("8B41DBBB-2344-4BD9-8C23-7959802BC380"), object,
   local
 ] interface IMGDFModule : IUnknown {
   /**
@@ -2291,12 +2372,23 @@ are safe to be used ONLY from the sim thread.
 
   /**
    Called by the host once per render frame. The module should do any
-   rendering required for the current frame in here
+   rendering required for the current frame in here. The backbuffer is
+   provided in PRESENT state and must be returned to PRESENT state by any
+   command lists executed here
    \param host the render thread host
    \param alpha how far between the current and next simulation frame (0-1)
-   \return false if the module experiences a fatal error drawing the scene
+   \return true if the module rendered to the backbuffer. If false, the host
+   will clear the backbuffer itself
   */
   BOOL RTDraw(IMGDFRenderHost * host, double alpha);
+
+  /**
+   Called by the host on the render thread immediately after each frame is
+   presented. The module can submit any deferred or background GPU work here
+   \param host the render thread host
+   \return false if the module experiences a fatal error
+  */
+  BOOL RTAfterPresent(IMGDFRenderHost * host);
 
   /**
   Called by the host if the swap chain options need to be changed, or the

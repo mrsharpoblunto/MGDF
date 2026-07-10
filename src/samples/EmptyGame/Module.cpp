@@ -31,7 +31,13 @@ BOOL Module::RTBeforeFirstDraw(IMGDFRenderHost *host) {
 }
 BOOL Module::RTDraw(IMGDFRenderHost *host, double alpha) {
   // Called by the host once per tick of the render thread
-  // Any rendering goes here.
+  // Any rendering goes here. Return false to have the host clear the
+  // backbuffer instead
+  return false;
+}
+BOOL Module::RTAfterPresent(IMGDFRenderHost *host) {
+  // Called by the host on the render thread right after each frame is
+  // presented. Submit any deferred or background GPU work here
   return true;
 }
 BOOL Module::RTBeforeBackBufferChange(IMGDFRenderHost *host) {

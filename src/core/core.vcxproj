@@ -114,13 +114,17 @@
       <DisableAnalyzeExternal>true</DisableAnalyzeExternal>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>bcrypt.lib;XINPUT9_1_0.LIB;dwrite.lib;d2d1.lib;d3d11.lib;dxgi.lib;winmm.lib;dbghelp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>bcrypt.lib;XINPUT9_1_0.LIB;dwrite.lib;d3d12.lib;dxgi.lib;winmm.lib;dbghelp.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <IgnoreSpecificDefaultLibraries>%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <SubSystem>Windows</SubSystem>
     </Link>
     <PostBuildEvent>
       <Command>
+        echo copying D3D12 Agility SDK runtime to bin dir
+        if not exist "$(OutDir)D3D12" mkdir "$(OutDir)D3D12"
+        XCOPY "$(SolutionDir)vcpkg_installed\x64-windows\x64-windows\bin\D3D12Core.dll" "$(OutDir)D3D12\" /Y
+        if exist "$(SolutionDir)vcpkg_installed\x64-windows\x64-windows\debug\bin\d3d12SDKLayers.dll" XCOPY "$(SolutionDir)vcpkg_installed\x64-windows\x64-windows\debug\bin\d3d12SDKLayers.dll" "$(OutDir)D3D12\" /Y
       </Command>
     </PostBuildEvent>
     <FxCompile>
@@ -170,7 +174,7 @@
       <DisableAnalyzeExternal>true</DisableAnalyzeExternal>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>bcrypt.lib;XINPUT9_1_0.LIB;dwrite.lib;d2d1.lib;d3d11.lib;dxgi.lib;winmm.lib;dbghelp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>bcrypt.lib;XINPUT9_1_0.LIB;dwrite.lib;d3d12.lib;dxgi.lib;winmm.lib;dbghelp.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <IgnoreSpecificDefaultLibraries>%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <SubSystem>Windows</SubSystem>
@@ -179,6 +183,9 @@
     </Link>
     <PostBuildEvent>
       <Command>
+        echo copying D3D12 Agility SDK runtime to bin dir
+        if not exist "$(OutDir)D3D12" mkdir "$(OutDir)D3D12"
+        XCOPY "$(SolutionDir)vcpkg_installed\x64-windows\x64-windows\bin\D3D12Core.dll" "$(OutDir)D3D12\" /Y
       </Command>
     </PostBuildEvent>
     <FxCompile>

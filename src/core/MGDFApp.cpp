@@ -71,22 +71,18 @@ MGDFApp::MGDFApp(ComObject<Host> &host, HINSTANCE hInstance)
 
 MGDFApp::~MGDFApp() { _host->RTShutDown(); }
 
-UINT64 MGDFApp::GetCompatibleD3DFeatureLevels(D3D_FEATURE_LEVEL *levels,
-                                              UINT64 *featureLevelsSize) {
-  return _host->GetCompatibleD3DFeatureLevels(levels, featureLevelsSize);
+void MGDFApp::GetRequiredDeviceCapabilities(MGDFDeviceCapabilities &caps) {
+  _host->GetRequiredDeviceCapabilities(caps);
 }
 
-void MGDFApp::RTOnInitDevices(const ComObject<ID3D11Device> &d3dDevice,
-                              const ComObject<ID2D1Device> &d2dDevice) {
+void MGDFApp::RTOnInitDevices(const ComObject<ID3D12Device10> &d3dDevice,
+                              const ComObject<ID3D12CommandQueue> &directQueue,
+                              const ComObject<ID3D12CommandQueue> &computeQueue,
+                              const ComObject<ID3D12CommandQueue> &copyQueue,
+                              const ComObject<ID3D12Fence> &frameFence) {
   _ASSERTE(d3dDevice);
-  _ASSERTE(d2dDevice);
-
-  if (FAILED(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-                                            _rtContext.Assign()))) {
-    FATALERROR(this, "Unable to create ID2D1DeviceContext");
-  }
-
-  _host->RTSetDevices(d3dDevice, d2dDevice);
+  _host->RTSetDevices(d3dDevice, directQueue, computeQueue, copyQueue);
+  _host->RTSetFrameFence(frameFence);
 }
 
 bool MGDFApp::RTIsBackBufferChangePending() {
@@ -104,12 +100,11 @@ MGDFFullScreenDesc MGDFApp::RTOnResetSwapChain(
   return desc;
 }
 
-void MGDFApp::RTOnSwapChainCreated(ComObject<IDXGISwapChain1> &swapchain) {
+void MGDFApp::RTOnSwapChainCreated(ComObject<IDXGISwapChain3> &swapchain) {
   MGDFFullScreenDesc desc;
   _settings->GetFullscreen(&desc);
   if (!desc.ExclusiveMode) {
-    swapchain.As<IDXGISwapChain2>()->SetMaximumFrameLatency(
-        _settings->GetMaxFrameLatency());
+    swapchain->SetMaximumFrameLatency(_settings->GetMaxFrameLatency());
   }
 }
 
@@ -140,9 +135,6 @@ bool MGDFApp::OnInitWindow(RECT &window) {
 
 void MGDFApp::RTOnBeforeDeviceReset() {
   RTOnBeforeBackBufferChange();
-  _rtContext.Clear();
-  _rtBlackBrush.Clear();
-  _rtWhiteBrush.Clear();
   _rtTextLayout.Clear();
   _rtTextStream.reset();
   _rtTextFormat.Clear();
@@ -179,18 +171,12 @@ void MGDFApp::RTInitDirectWrite() {
 }
 
 void MGDFApp::RTOnBeforeBackBufferChange() {
-  _rtContext->SetTarget(nullptr);
   _host->RTBeforeBackBufferChange();
 }
 
-void MGDFApp::RTOnBackBufferChange(
-    const ComObject<ID3D11Texture2D> &backBuffer,
-    const ComObject<ID3D11Texture2D> &depthStencilBuffer) {
-  _ASSERTE(backBuffer);
-  _ASSERTE(depthStencilBuffer);
-
-  _host->RTBackBufferChange(backBuffer, depthStencilBuffer);
-  _host->SetBackBufferRenderTarget(_rtContext);
+void MGDFApp::RTOnBackBufferChange() {
+  _host->RTSetBackBufferDescription(RTGetBackBufferDesc());
+  _host->RTBackBufferChange();
 }
 
 void MGDFApp::RTOnBeforeFirstDraw() {
@@ -204,7 +190,7 @@ void MGDFApp::RTOnBeforeFirstDraw() {
   _host->RTBeforeFirstDraw();
 }
 
-void MGDFApp::RTOnDraw() {
+bool MGDFApp::RTOnDraw() {
   bool didLimit = false;
   const LARGE_INTEGER currentTime = _rtFrameLimiter
                                         ? _rtFrameLimiter->LimitFps(didLimit)
@@ -216,86 +202,20 @@ void MGDFApp::RTOnDraw() {
       elapsedTime, _timer->ConvertDifferenceToSeconds(_rtActiveEnd, _rtStart));
   _rtStart = currentTime;
 
-  _host->RTDraw(elapsedTime);
+  _host->RTSetCurrentFrame(RTGetFrameInfo());
+  const bool drew = _host->RTDraw(elapsedTime);
 
   if (_host->GetDebugImpl()->IsShown()) {
     RTDrawSystemOverlay();
   }
   _rtActiveEnd = _timer->GetCurrentTimeTicks();
+  return drew;
 }
+
+void MGDFApp::RTOnAfterPresent() { _host->RTAfterPresent(); }
 
 void MGDFApp::RTDrawSystemOverlay() {
-  MGDFOutputDisplayInfo info;
-  _host->GetRenderSettingsImpl()->GetCurrentOutputDisplayInfo(&info);
-
-  if (_sdrReferenceWhiteLevel != info.SDRWhiteLevel) {
-    _sdrReferenceWhiteLevel = info.SDRWhiteLevel;
-    TextStyle::SetSDRWhiteLevel(info.SDRWhiteLevel);
-    _rtWhiteBrush.Clear();
-    _rtBlackBrush.Clear();
-  }
-  if (!_rtWhiteBrush || !_rtBlackBrush) {
-    RTInitBrushes();
-  }
-
-  _rtTextStream->ClearText();
-  _host->GetDebugImpl()->DumpInfo(_metrics, *_rtTextStream);
-
-  if (FAILED(_rtTextStream->GenerateLayout(
-          _rtContext, _rtTextFormat,
-          static_cast<float>(_settings->GetScreenX()),
-          static_cast<float>(_settings->GetScreenY()), _rtTextLayout))) {
-    FATALERROR(_host, "Unable to create text layout");
-  }
-
-  ::SecureZeroMemory(&_rtTextMetrics, sizeof(_rtTextMetrics));
-  if (FAILED(_rtTextLayout->GetMetrics(&_rtTextMetrics))) {
-    FATALERROR(_host, "Unable to get text overhang metrics");
-  }
-
-  _rtContext->BeginDraw();
-
-  constexpr float margin = 5.0f;
-  const D2D1_ROUNDED_RECT rect{
-      .rect = {.left = margin,
-               .top = margin,
-               .right = (margin * 3) + _rtTextMetrics.width,
-               .bottom = (margin * 3) + _rtTextMetrics.height},
-      .radiusX = margin,
-      .radiusY = margin,
-  };
-  _ASSERTE(_rtBlackBrush);
-  _rtContext->FillRoundedRectangle(&rect, _rtBlackBrush);
-  _ASSERTE(_rtWhiteBrush);
-  _rtContext->DrawRoundedRectangle(&rect, _rtWhiteBrush);
-
-  const D2D_POINT_2F origin{
-      .x = 2 * margin,
-      .y = 2 * margin,
-  };
-  _rtContext->DrawTextLayout(origin, _rtTextLayout, _rtWhiteBrush);
-
-  _rtContext->EndDraw();
-}
-
-void MGDFApp::RTInitBrushes() {
-  const float whiteScale = _sdrReferenceWhiteLevel / 1000.0f;
-
-  D2D1_COLOR_F color{.r = 1.0f * whiteScale,
-                     .g = 1.0f * whiteScale,
-                     .b = 1.0f * whiteScale,
-                     .a = 1.0f};
-  if (FAILED(
-          _rtContext->CreateSolidColorBrush(color, _rtWhiteBrush.Assign()))) {
-    FATALERROR(_host, "Unable to create white color brush");
-  }
-
-  color.r = color.g = color.b = 0.05f * whiteScale;
-  color.a = 0.85f;
-  if (FAILED(
-          _rtContext->CreateSolidColorBrush(color, _rtBlackBrush.Assign()))) {
-    FATALERROR(_host, "Unable to create black color brush");
-  }
+  // TODO(dx12): restore via D3D11On12
 }
 
 std::pair<DXGI_FORMAT, DXGI_FORMAT> MGDFApp::RTOnBeforeEnumerateDisplayModes() {

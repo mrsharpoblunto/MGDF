@@ -77,9 +77,13 @@ class TESTCOMMON_DLL TextManager {
   void BackBufferChange();
   void BeforeBackBufferChange();
   void BeforeDeviceReset();
-  void DrawText();
+  // returns true if any text was drawn to the backbuffer
+  bool DrawText();
 
  private:
+  bool InitD2DResources(const ComObject<ID2D1DeviceContext> &context);
+  void ClearD2DResources();
+
 #pragma warning(push)
 #pragma warning(disable : 4251)
   TextManagerState _state;

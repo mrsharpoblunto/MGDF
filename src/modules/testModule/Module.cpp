@@ -150,8 +150,7 @@ BOOL Module::STUpdate(IMGDFSimHost* host, double elapsedTime) {
           static_cast<float>(screenX) - 2 * TextManagerState::SCROLLBAR_WIDTH);
       if (_draggingScrollbar || _input->GetMouseX() >= hitArea) {
         _draggingScrollbar = true;
-        state->Text.SetScroll(static_cast<float>(_input->GetMouseY()),
-                              screenY);
+        state->Text.SetScroll(static_cast<float>(_input->GetMouseY()), screenY);
       }
     } else {
       _draggingScrollbar = false;
@@ -173,14 +172,11 @@ void Module::STShutDown(IMGDFSimHost* host) {
 
 BOOL Module::RTBeforeFirstDraw(IMGDFRenderHost* host) {
   _textManager = std::make_unique<TextManager>(host);
-  ComObject<ID3D11Device> device;
-  host->GetD3DDevice(device.Assign());
-  ComObject<ID3D11DeviceContext> context;
-  device->GetImmediateContext(context.Assign());
   ComObject<IMGDFMetric> gauge;
   host->CreateGaugeMetric("text_rendering", "Text rendering time",
                           gauge.Assign());
-  host->CreateGPUCounter(gauge, context, _textManagerCounter.Assign());
+  // GPU counters are not implemented yet, so this counter may be null
+  host->CreateGPUCounter(gauge, _textManagerCounter.Assign());
   return true;
 }
 
@@ -188,12 +184,14 @@ BOOL Module::RTDraw(IMGDFRenderHost* host, double alpha) {
   std::ignore = host;
   std::shared_ptr<TestState> state = _stateBuffer.Interpolate(alpha);
   if (state) {
-    ComObject<IMGDFPerformanceCounterScope> counter;
-    if (_textManagerCounter)
-      _textManagerCounter->Begin(nullptr, counter.Assign());
     _textManager->SetState(state->Text);
-    _textManager->DrawText();
+    return _textManager->DrawText();
   }
+  return false;
+}
+
+BOOL Module::RTAfterPresent(IMGDFRenderHost* host) {
+  std::ignore = host;
   return true;
 }
 

@@ -65,10 +65,9 @@ Host::Host(ComObject<Game> game, HostComponents &components)
       _renderSettings(MakeCom<RenderSettingsManager>()),
       _saves(MakeCom<SaveManager>(game, components.VFS, components.Storage)),
       _references(1UL),
-      _d3dDevice(nullptr),
-      _d2dDevice(nullptr),
-      _depthStencilBuffer(nullptr),
-      _backBuffer(nullptr) {
+      _d3d12Device(nullptr) {
+  ::SecureZeroMemory(&_currentFrame, sizeof(MGDFFrameInfo));
+  ::SecureZeroMemory(&_backBufferDesc, sizeof(D3D12_RESOURCE_DESC));
   _shutdownQueued.store(false);
   _ASSERTE(game);
 
@@ -216,9 +215,8 @@ ComObject<input::IInputManagerComponent> Host::GetInputManagerImpl() {
   return _input;
 }
 
-UINT64 Host::GetCompatibleD3DFeatureLevels(D3D_FEATURE_LEVEL *levels,
-                                           UINT64 *featureLevelsSize) {
-  return _moduleFactory->GetCompatibleFeatureLevels(levels, featureLevelsSize);
+void Host::GetRequiredDeviceCapabilities(MGDFDeviceCapabilities &caps) {
+  _moduleFactory->GetRequiredDeviceCapabilities(caps);
 }
 
 /**
@@ -298,9 +296,12 @@ void Host::RTBeforeDeviceReset() {
       FATALERROR(this, "Error in before device reset in module");
     }
   }
-  _timer->BeforeDeviceReset();
-  _d2dDevice.Clear();
-  _d3dDevice.Clear();
+  ::SecureZeroMemory(&_currentFrame, sizeof(MGDFFrameInfo));
+  _frameFence.Clear();
+  _directQueue.Clear();
+  _computeQueue.Clear();
+  _copyQueue.Clear();
+  _d3d12Device.Clear();
 }
 
 void Host::QueueDeviceReset() {
@@ -325,43 +326,63 @@ void Host::RTShutDown() {
   // release all device dependent resources now as the app framework will
   // uninitialize D3D (and report any remaining live objects in debug builds)
   // before this host is destroyed
-  _backBuffer.Clear();
-  _depthStencilBuffer.Clear();
-  _timer->BeforeDeviceReset();
-  _d2dDevice.Clear();
-  _d3dDevice.Clear();
+  ::SecureZeroMemory(&_currentFrame, sizeof(MGDFFrameInfo));
+  _frameFence.Clear();
+  _directQueue.Clear();
+  _computeQueue.Clear();
+  _copyQueue.Clear();
+  _d3d12Device.Clear();
 }
 
-void Host::RTSetDevices(const ComObject<ID3D11Device> &d3dDevice,
-                        const ComObject<ID2D1Device> &d2dDevice) {
-  LOG("Initializing render settings and GPU timers...", MGDF_LOG_LOW);
-  _renderSettings->InitFromDevice(d3dDevice);
-  _timer->InitFromDevice(d3dDevice, GPU_TIMER_BUFFER);
+void Host::RTSetDevices(const ComObject<ID3D12Device10> &d3d12Device,
+                        const ComObject<ID3D12CommandQueue> &directQueue,
+                        const ComObject<ID3D12CommandQueue> &computeQueue,
+                        const ComObject<ID3D12CommandQueue> &copyQueue) {
+  LOG("Initializing render settings...", MGDF_LOG_LOW);
+  _renderSettings->InitFromDevice(d3d12Device);
 
-  if (!_d3dDevice) {
+  if (!_d3d12Device) {
     LOG("Loading Render settings...", MGDF_LOG_LOW);
     auto game = _game.As<IMGDFGame>();
     _renderSettings->LoadPreferences(game);
   }
 
-  _d2dDevice = d2dDevice;
-  _d3dDevice = d3dDevice;
+  _directQueue = directQueue;
+  _computeQueue = computeQueue;
+  _copyQueue = copyQueue;
+  _d3d12Device = d3d12Device;
 }
 
-void Host::RTDraw(double alpha) {
-  _timer->Begin();
+void Host::RTSetFrameFence(const ComObject<ID3D12Fence> &fence) {
+  _frameFence = fence;
+}
+
+void Host::RTSetCurrentFrame(const MGDFFrameInfo &frame) {
+  _currentFrame = frame;
+}
+
+void Host::RTSetBackBufferDescription(const D3D12_RESOURCE_DESC &desc) {
+  _backBufferDesc = desc;
+}
+
+bool Host::RTDraw(double alpha) {
   if (_module) {
     LOG("Calling module RTDraw...", MGDF_LOG_HIGH);
-    if (!_module->RTDraw(this, alpha)) {
-      FATALERROR(this, "Error drawing scene in module");
+    return _module->RTDraw(this, alpha) == TRUE;
+  }
+  return false;
+}
+
+void Host::RTAfterPresent() {
+  if (_module) {
+    LOG("Calling module RTAfterPresent...", MGDF_LOG_HIGH);
+    if (!_module->RTAfterPresent(this)) {
+      FATALERROR(this, "Error in after present in module");
     }
   }
-  _timer->End();
 }
 
 void Host::RTBeforeBackBufferChange() {
-  _backBuffer.Clear();
-  _depthStencilBuffer.Clear();
   if (_module) {
     LOG("Calling module RTBeforeBackBufferChange...", MGDF_LOG_MEDIUM);
     if (!_module->RTBeforeBackBufferChange(this)) {
@@ -370,11 +391,7 @@ void Host::RTBeforeBackBufferChange() {
   }
 }
 
-void Host::RTBackBufferChange(
-    const ComObject<ID3D11Texture2D> &backBuffer,
-    const ComObject<ID3D11Texture2D> &depthStencilBuffer) {
-  _backBuffer = backBuffer;
-  _depthStencilBuffer = depthStencilBuffer;
+void Host::RTBackBufferChange() {
   if (_module) {
     LOG("Calling module RTBackBufferChange...", MGDF_LOG_MEDIUM);
     if (!_module->RTBackBufferChange(this)) {
@@ -383,63 +400,49 @@ void Host::RTBackBufferChange(
   }
 }
 
-void Host::GetBackBuffer(ID3D11Texture2D **backBuffer) {
-  _backBuffer.AddRawRef(backBuffer);
-}
-
-void Host::GetDepthStencilBuffer(ID3D11Texture2D **stencilBuffer) {
-  _depthStencilBuffer.AddRawRef(stencilBuffer);
-}
-
-void Host::GetBackBufferDescription(D3D11_TEXTURE2D_DESC *backBufferDesc,
-                                    D3D11_TEXTURE2D_DESC *depthStencilDesc) {
-  if (backBufferDesc) {
-    _backBuffer->GetDesc(backBufferDesc);
-  }
-  if (depthStencilDesc) {
-    _depthStencilBuffer->GetDesc(depthStencilDesc);
+void Host::GetBackBufferDescription(D3D12_RESOURCE_DESC *desc) {
+  if (desc) {
+    *desc = _backBufferDesc;
   }
 }
 
-void Host::GetD3DDevice(ID3D11Device **device) { _d3dDevice.AddRawRef(device); }
+void Host::GetD3D12Device(ID3D12Device10 **device) {
+  _d3d12Device.AddRawRef(device);
+}
 
-void Host::GetD2DDevice(ID2D1Device **device) { _d2dDevice.AddRawRef(device); }
+void Host::GetDirectQueue(ID3D12CommandQueue **queue) {
+  _directQueue.AddRawRef(queue);
+}
+
+void Host::GetComputeQueue(ID3D12CommandQueue **queue) {
+  _computeQueue.AddRawRef(queue);
+}
+
+void Host::GetCopyQueue(ID3D12CommandQueue **queue) {
+  _copyQueue.AddRawRef(queue);
+}
+
+void Host::GetCurrentFrame(MGDFFrameInfo *info) {
+  if (info) {
+    *info = _currentFrame;
+  }
+}
+
+void Host::GetFrameFence(ID3D12Fence **fence) { _frameFence.AddRawRef(fence); }
 
 void Host::GetRenderSettings(IMGDFRenderSettingsManager **settings) {
   _renderSettings.AddRawRef(settings);
 }
 
-BOOL Host::SetBackBufferRenderTarget(ID2D1DeviceContext *context) {
-  if (!context) return false;
+HRESULT Host::BeginD2DDraw(ID2D1DeviceContext **context) {
+  // TODO(dx12): implement via D3D11On12
+  std::ignore = context;
+  return E_NOTIMPL;
+}
 
-  D3D11_TEXTURE2D_DESC desc;
-  _backBuffer->GetDesc(&desc);
-
-  LOG("Setting D2D device context render target to backbuffer...",
-      MGDF_LOG_HIGH);
-  D2D1_PIXEL_FORMAT pixelFormat;
-  pixelFormat.format = desc.Format;
-  pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
-
-  D2D1_BITMAP_PROPERTIES1 bitmapProperties;
-  bitmapProperties.bitmapOptions =
-      D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
-  bitmapProperties.pixelFormat = pixelFormat;
-  bitmapProperties.dpiX = 0;
-  bitmapProperties.dpiX = 0;
-  bitmapProperties.colorContext = nullptr;
-
-  ComObject<IDXGISurface1> dxgiSurface;
-  if (!FAILED(
-          _backBuffer->QueryInterface<IDXGISurface1>(dxgiSurface.Assign()))) {
-    ComObject<ID2D1Bitmap1> bitmap;
-    if (!FAILED(context->CreateBitmapFromDxgiSurface(
-            dxgiSurface, bitmapProperties, bitmap.Assign()))) {
-      context->SetTarget(bitmap);
-      return true;
-    }
-  }
-  return false;
+HRESULT Host::EndD2DDraw() {
+  // TODO(dx12): implement via D3D11On12
+  return E_NOTIMPL;
 }
 
 void Host::FatalError(const char *sender, const char *message) {
@@ -525,10 +528,11 @@ HRESULT Host::CreateCPUCounter(IMGDFMetric *metric,
   return _timer->CreateCPUCounter(metric, counter);
 }
 
-HRESULT Host::CreateGPUCounter(IMGDFMetric *metric,
-                               ID3D11DeviceContext *context,
-                               IMGDFPerformanceCounter **counter) {
-  return _timer->CreateGPUCounter(metric, context, counter);
+HRESULT Host::CreateGPUCounter(IMGDFMetric *metric, IMGDFGPUCounter **counter) {
+  // TODO(dx12): implement via timestamp query heaps
+  std::ignore = metric;
+  std::ignore = counter;
+  return E_NOTIMPL;
 }
 
 HRESULT Host::CreateCounterMetric(const small *name, const small *description,

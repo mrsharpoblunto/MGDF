@@ -1,6 +1,6 @@
 #pragma once
 
-#include <d3d11.h>
+#include <d3d12.h>
 #include <dxgi1_6.h>
 
 #include <MGDF/ComObject.hpp>
@@ -28,6 +28,9 @@ struct DisplayChangeMessage {
   POINT Point;
 };
 
+constexpr UINT32 BACKBUFFER_COUNT = 3U;
+constexpr UINT32 FRAMES_IN_FLIGHT = 2U;
+
 class D3DAppFramework {
  public:
   D3DAppFramework(HINSTANCE hInstance);
@@ -43,23 +46,26 @@ class D3DAppFramework {
   virtual void RTOnBeforeFirstDraw() = 0;
   virtual void RTOnBeforeDeviceReset() = 0;
   virtual void RTOnDeviceReset() = 0;
-  virtual void RTOnInitDevices(const ComObject<ID3D11Device> &d3dDevice,
-                               const ComObject<ID2D1Device> &d2dDevice) = 0;
+  virtual void RTOnInitDevices(
+      const ComObject<ID3D12Device10> &d3dDevice,
+      const ComObject<ID3D12CommandQueue> &directQueue,
+      const ComObject<ID3D12CommandQueue> &computeQueue,
+      const ComObject<ID3D12CommandQueue> &copyQueue,
+      const ComObject<ID3D12Fence> &frameFence) = 0;
   virtual void RTOnBeforeBackBufferChange() = 0;
-  virtual void RTOnBackBufferChange(
-      const ComObject<ID3D11Texture2D> &backBuffer,
-      const ComObject<ID3D11Texture2D> &depthStencilBuffer) = 0;
+  virtual void RTOnBackBufferChange() = 0;
   virtual MGDFFullScreenDesc RTOnResetSwapChain(
       DXGI_SWAP_CHAIN_DESC1 &, DXGI_SWAP_CHAIN_FULLSCREEN_DESC &,
       const RECT &windowSize) = 0;
-  virtual void RTOnSwapChainCreated(ComObject<IDXGISwapChain1> &swapchain) = 0;
+  virtual void RTOnSwapChainCreated(ComObject<IDXGISwapChain3> &swapchain) = 0;
   virtual void RTOnDisplayChange(
       const DXGI_OUTPUT_DESC1 &currentOutputDesc, UINT currentDPI,
       ULONG currentSDRWhiteLevel,
       const std::vector<DXGI_MODE_DESC1> &primaryOutputModes) = 0;
   virtual void RTOnResize(UINT32 width, UINT32 height) = 0;
   virtual bool RTVSyncEnabled() const = 0;
-  virtual void RTOnDraw() = 0;
+  virtual bool RTOnDraw() = 0;
+  virtual void RTOnAfterPresent() = 0;
   virtual bool RTIsBackBufferChangePending() = 0;
 
   virtual void STOnUpdateSim() = 0;
@@ -72,9 +78,13 @@ class D3DAppFramework {
                                   LPARAM lParam) = 0;
   virtual void OnMoveWindow(INT32 x, INT32 y) = 0;
   virtual bool OnHideCursor() = 0;
-  virtual UINT64 GetCompatibleD3DFeatureLevels(D3D_FEATURE_LEVEL *levels,
-                                               UINT64 *featureLevelsSize) = 0;
+  virtual void GetRequiredDeviceCapabilities(MGDFDeviceCapabilities &caps) = 0;
   virtual void FatalError(const char *sender, const char *message) = 0;
+
+  const MGDFFrameInfo &RTGetFrameInfo() const { return _rtFrameInfo; }
+  const D3D12_RESOURCE_DESC &RTGetBackBufferDesc() const {
+    return _rtBackBufferDesc;
+  }
 
   void CloseWindow();
   void QueueResetDevice();
@@ -82,14 +92,23 @@ class D3DAppFramework {
  private:
   ComObject<IDXGIFactory6> RTCreateDXGIFactory();
   bool RTInitD3D(const HWND window);
+  ComObject<ID3D12Device10> RTTryCreateDevice(
+      const ComObject<IDXGIAdapter1> &adapter);
   void RTPrepareToReinitD3D();
   void RTReinitD3D(const HWND window);
   void RTUninitD3D();
   void RTCreateSwapChain(const HWND window);
-  void RTClearBackBuffer();
+  void RTReleaseBackBuffers();
   void RTResizeBackBuffer();
   bool RTAllowTearing();
   bool RTCheckForDisplayChanges(const HWND window);
+  void RTWaitForGPUIdle();
+  void RTWaitForFenceValue(UINT64 value);
+  void RTBeginFrame();
+  void RTFallbackClear();
+  bool RTPresent();
+  void RTLogDeviceRemoved();
+  D3D12_CPU_DESCRIPTOR_HANDLE RTGetRTVHandle(UINT32 index) const;
 
   void InitRawInput();
   void ProcessRawInput();
@@ -99,19 +118,27 @@ class D3DAppFramework {
   bool PopRTMessage(std::optional<DisplayChangeMessage> &message);
 
   // Render thread variables
-  ComObject<ID3D11Device> _rtD3dDevice;
-  ComObject<ID3D11DeviceContext> _rtImmediateContext;
-  ComObject<ID2D1Device> _rtD2dDevice;
-  ComObject<ID2D1Factory1> _rtD2dFactory;
-  ComObject<IDXGISwapChain1> _rtSwapChain;
+  ComObject<ID3D12Device10> _rtD3dDevice;
+  ComObject<IDXGIAdapter1> _rtAdapter;
+  ComObject<ID3D12CommandQueue> _rtDirectQueue;
+  ComObject<ID3D12CommandQueue> _rtComputeQueue;
+  ComObject<ID3D12CommandQueue> _rtCopyQueue;
+  ComObject<IDXGISwapChain3> _rtSwapChain;
   ComObject<IDXGIFactory6> _rtFactory;
-  ComObject<ID3D11RenderTargetView> _rtRenderTargetView;
-  ComObject<ID3D11DepthStencilView> _rtDepthStencilView;
-  ComObject<ID3D11Texture2D> _rtDepthStencilBuffer;
-  ComObject<ID3D11Texture2D> _rtBackBuffer;
+  ComObject<ID3D12DescriptorHeap> _rtRTVHeap;
+  ComObject<ID3D12Resource> _rtBackBuffers[BACKBUFFER_COUNT];
+  ComObject<ID3D12Fence> _rtFrameFence;
+  ComObject<ID3D12CommandAllocator> _rtClearAllocators[FRAMES_IN_FLIGHT];
+  ComObject<ID3D12GraphicsCommandList> _rtClearList;
+  HANDLE _rtFenceEvent;
+  UINT64 _rtFrameOrdinal;
+  UINT64 _rtSlotFence[FRAMES_IN_FLIGHT];
+  UINT _rtRTVDescriptorSize;
+  MGDFFrameInfo _rtFrameInfo;
+  D3D12_RESOURCE_DESC _rtBackBufferDesc;
+  MGDFDeviceCapabilities _rtDeviceCaps;
   DXGI_SWAP_CHAIN_DESC1 _rtSwapDesc;
   DXGI_SWAP_CHAIN_FULLSCREEN_DESC _rtFullscreenSwapDesc;
-  std::vector<D3D_FEATURE_LEVEL> _rtLevels;
   HANDLE _rtFrameWaitableObject;
   MGDFFullScreenDesc _rtCurrentFullScreen;
   bool _rtAllowTearing;

@@ -49,7 +49,7 @@ ModuleFactory::ModuleFactory()
     : _moduleInstance(nullptr),
       _getCustomArchiveHandlers(nullptr),
       _getModule(nullptr),
-      _getCompatibleFeatureLevels(nullptr) {}
+      _getRequiredDeviceCapabilities(nullptr) {}
 
 HRESULT ModuleFactory::Init() {
   path globalModule(Resources::Instance().Module());
@@ -79,13 +79,14 @@ HRESULT ModuleFactory::Init() {
             MGDF_LOG_LOW);
       }
 
-      _getCompatibleFeatureLevels =
-          (GetCompatibleFeatureLevelsPtr)GetProcAddress(
-              _moduleInstance, "GetCompatibleFeatureLevels");
-      if (_getCompatibleFeatureLevels != nullptr) {
-        LOG("Loaded GetCompatibleFeatureLevels from Module.dll", MGDF_LOG_LOW);
+      _getRequiredDeviceCapabilities =
+          (GetRequiredDeviceCapabilitiesPtr)GetProcAddress(
+              _moduleInstance, "GetRequiredDeviceCapabilities");
+      if (_getRequiredDeviceCapabilities != nullptr) {
+        LOG("Loaded GetRequiredDeviceCapabilities from Module.dll",
+            MGDF_LOG_LOW);
       } else {
-        LOG("Module has no exported GetCompatibleFeatureLevels function",
+        LOG("Module has no exported GetRequiredDeviceCapabilities function",
             MGDF_LOG_LOW);
       }
 
@@ -168,12 +169,12 @@ HRESULT ModuleFactory::GetModule(ComObject<IMGDFModule> &module) const {
   }
 }
 
-UINT64 ModuleFactory::GetCompatibleFeatureLevels(D3D_FEATURE_LEVEL *levels,
-                                                 UINT64 *levelSize) const {
-  if (_getCompatibleFeatureLevels != nullptr) {
-    return _getCompatibleFeatureLevels(levels, levelSize);
-  } else {
-    return 0;
+void ModuleFactory::GetRequiredDeviceCapabilities(
+    MGDFDeviceCapabilities &caps) const {
+  caps = {.MinFeatureLevel = D3D_FEATURE_LEVEL_12_0,
+          .MinShaderModel = D3D_SHADER_MODEL_6_6};
+  if (_getRequiredDeviceCapabilities != nullptr) {
+    _getRequiredDeviceCapabilities(&caps);
   }
 }
 

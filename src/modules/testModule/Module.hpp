@@ -67,6 +67,7 @@ class Module : public ComBase<IMGDFModule> {
   void __stdcall STShutDown(IMGDFSimHost *simHost) final;
   BOOL __stdcall RTBeforeFirstDraw(IMGDFRenderHost *renderHost) final;
   BOOL __stdcall RTDraw(IMGDFRenderHost *renderHost, double alpha) final;
+  BOOL __stdcall RTAfterPresent(IMGDFRenderHost *renderHost) final;
   BOOL __stdcall RTBeforeBackBufferChange(IMGDFRenderHost *renderHost) final;
   BOOL __stdcall RTBackBufferChange(IMGDFRenderHost *renderHost) final;
   BOOL __stdcall RTBeforeDeviceReset(IMGDFRenderHost *renderHost) final;
@@ -81,7 +82,7 @@ class Module : public ComBase<IMGDFModule> {
   std::list<std::unique_ptr<TestModule>>::iterator _currentModule;
   BufferedGameState<TestState> _stateBuffer;
   std::unique_ptr<TextManager> _textManager;
-  ComObject<IMGDFPerformanceCounter> _textManagerCounter;
+  ComObject<IMGDFGPUCounter> _textManagerCounter;
   ComObject<IMGDFPerformanceCounter> _testModuleCounter;
   ComObject<IMGDFInputManager> _input;
   ComObject<IMGDFRenderSettingsManager> _renderSettings;

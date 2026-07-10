@@ -65,7 +65,10 @@ D3DAppFramework::D3DAppFramework(HINSTANCE hInstance)
       _internalShutDown(false),
       _windowStyle(WS_OVERLAPPEDWINDOW),
       _rtAllowTearing(false),
-      _rtFrameWaitableObject(nullptr) {
+      _rtFrameWaitableObject(nullptr),
+      _rtFenceEvent(nullptr),
+      _rtFrameOrdinal(0),
+      _rtRTVDescriptorSize(0) {
   _minimized.store(false);
   _runRenderThread.clear();
 
@@ -75,6 +78,10 @@ D3DAppFramework::D3DAppFramework(HINSTANCE hInstance)
   ::SecureZeroMemory(&_rtSwapDesc, sizeof(DXGI_SWAP_CHAIN_DESC1));
   ::SecureZeroMemory(&_rtFullscreenSwapDesc,
                      sizeof(DXGI_SWAP_CHAIN_FULLSCREEN_DESC));
+  ::SecureZeroMemory(&_rtFrameInfo, sizeof(MGDFFrameInfo));
+  ::SecureZeroMemory(&_rtBackBufferDesc, sizeof(D3D12_RESOURCE_DESC));
+  ::SecureZeroMemory(&_rtDeviceCaps, sizeof(MGDFDeviceCapabilities));
+  ::SecureZeroMemory(_rtSlotFence, sizeof(_rtSlotFence));
 }
 
 D3DAppFramework::~D3DAppFramework() {
@@ -168,12 +175,10 @@ void D3DAppFramework::InitWindow(const std::string &caption) {
 
     InitRawInput();
 
-    LOG("Getting compatible D3D feature levels...", MGDF_LOG_LOW);
-    UINT64 levelsSize = 0;
-    if (GetCompatibleD3DFeatureLevels(nullptr, &levelsSize)) {
-      _rtLevels.resize(levelsSize);
-      GetCompatibleD3DFeatureLevels(_rtLevels.data(), &levelsSize);
-    }
+    LOG("Getting required D3D device capabilities...", MGDF_LOG_LOW);
+    _rtDeviceCaps = {.MinFeatureLevel = D3D_FEATURE_LEVEL_12_0,
+                     .MinShaderModel = D3D_SHADER_MODEL_6_6};
+    GetRequiredDeviceCapabilities(_rtDeviceCaps);
 
     if (!RTInitD3D(_window)) {
       FATALERROR(this, "Failed to initialize D3D");
@@ -204,6 +209,25 @@ void D3DAppFramework::InitRawInput() {
   }
 }
 
+ComObject<ID3D12Device10> D3DAppFramework::RTTryCreateDevice(
+    const ComObject<IDXGIAdapter1> &adapter) {
+  ComObject<ID3D12Device10> device;
+  if (FAILED(::D3D12CreateDevice(adapter, _rtDeviceCaps.MinFeatureLevel,
+                                 IID_PPV_ARGS(device.Assign())))) {
+    return ComObject<ID3D12Device10>();
+  }
+
+  D3D12_FEATURE_DATA_SHADER_MODEL shaderModel{.HighestShaderModel =
+                                                  _rtDeviceCaps.MinShaderModel};
+  if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL,
+                                         &shaderModel, sizeof(shaderModel))) ||
+      shaderModel.HighestShaderModel < _rtDeviceCaps.MinShaderModel) {
+    LOG("Adapter does not support the required shader model", MGDF_LOG_LOW);
+    return ComObject<ID3D12Device10>();
+  }
+  return device;
+}
+
 bool D3DAppFramework::RTInitD3D(const HWND window) {
   LOG("Initializing Direct3D...", MGDF_LOG_LOW);
 
@@ -218,29 +242,41 @@ bool D3DAppFramework::RTInitD3D(const HWND window) {
   _rtAllowTearing = allowTearing == TRUE;
 
 #if defined(DEBUG) || defined(_DEBUG)
-  constexpr const UINT32 createDeviceFlags =
-      D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_DEBUG;
-#else
-  constexpr const UINT32 createDeviceFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+  {
+    ComObject<ID3D12Debug> debug;
+    if (SUCCEEDED(::D3D12GetDebugInterface(IID_PPV_ARGS(debug.Assign())))) {
+      debug->EnableDebugLayer();
+    }
+    ComObject<ID3D12DeviceRemovedExtendedDataSettings1> dredSettings;
+    if (SUCCEEDED(
+            ::D3D12GetDebugInterface(IID_PPV_ARGS(dredSettings.Assign())))) {
+      dredSettings->SetAutoBreadcrumbsEnablement(
+          D3D12_DRED_ENABLEMENT_FORCED_ON);
+      dredSettings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+    }
+  }
 #endif
 
   if (!_rtFactory) {
     // use the default adapter to create the device
-    D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(::D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, 0, createDeviceFlags,
-            _rtLevels.data(), static_cast<UINT>(_rtLevels.size()),
-            D3D11_SDK_VERSION, _rtD3dDevice.Assign(), &featureLevel,
-            _rtImmediateContext.Assign())) ||
-        featureLevel == 0) {
+    _rtD3dDevice = RTTryCreateDevice(ComObject<IDXGIAdapter1>());
+    if (!_rtD3dDevice) {
       LOG("Failed to create device with default adapter", MGDF_LOG_ERROR);
+      return false;
+    }
+    // the adapter is still needed for output enumeration, so look it up
+    // from the devices LUID with a factory that isn't retained
+    ComObject<IDXGIFactory6> factory;
+    if (FAILED(::CreateDXGIFactory2(0U, IID_PPV_ARGS(factory.Assign()))) ||
+        FAILED(factory->EnumAdapterByLuid(_rtD3dDevice->GetAdapterLuid(),
+                                          IID_PPV_ARGS(_rtAdapter.Assign())))) {
+      LOG("Failed to get adapter for default device", MGDF_LOG_ERROR);
       return false;
     }
   } else {
     // step through the adapters and ensure we use the best one to create our
     // device
     ComObject<IDXGIAdapter1> adapter;
-    ComObject<IDXGIAdapter1> bestAdapter;
     SIZE_T bestAdapterMemory = 0;
 
     char videoCardDescription[128];
@@ -270,80 +306,84 @@ bool D3DAppFramework::RTInitD3D(const HWND window) {
       message.insert(0, "Attempting to create device for adapter ");
       LOG(message, MGDF_LOG_LOW);
 
-      if (!bestAdapter ||
+      if (!_rtD3dDevice ||
           adapterDesc.DedicatedVideoMemory > bestAdapterMemory) {
-        D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
-        ComObject<ID3D11Device> device;
-        ComObject<ID3D11DeviceContext> context;
-
-        if (SUCCEEDED(::D3D11CreateDevice(
-                adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,  // as we're specifying an adapter to
-                                          // use, we must specify that the
-                                          // driver type is unknown!!!
-                0,                        // no software device
-                createDeviceFlags, _rtLevels.data(),
-                static_cast<UINT>(
-                    _rtLevels.size()),  // default feature level array
-                D3D11_SDK_VERSION, device.Assign(), &featureLevel,
-                context.Assign())) &&
-            featureLevel != 0) {
-          // this is the first acceptable adapter, or the best one so far
-          if (!_rtD3dDevice ||
-              featureLevel >= _rtD3dDevice->GetFeatureLevel()) {
-            // store the new best adapter
-            bestAdapter = adapter;
-            bestAdapterMemory = adapterDesc.DedicatedVideoMemory;
-            _rtD3dDevice = device;
-            _rtImmediateContext = context;
-            LOG("Adapter is the best found so far", MGDF_LOG_LOW);
-          }
-          // this adapter is no better than what we already have, so ignore it
-          else {
-            LOG("A better adapter has already been found - Ignoring",
-                MGDF_LOG_LOW);
-          }
+        ComObject<ID3D12Device10> device = RTTryCreateDevice(adapter);
+        if (device) {
+          bestAdapterMemory = adapterDesc.DedicatedVideoMemory;
+          _rtD3dDevice = device;
+          _rtAdapter = adapter;
+          LOG("Adapter is the best found so far", MGDF_LOG_LOW);
         }
+      } else {
+        LOG("A better adapter has already been found - Ignoring", MGDF_LOG_LOW);
       }
     }
   }
 
   if (!_rtD3dDevice) {
-    LOG("No adapters found supporting the specified D3D feature set",
+    LOG("No adapters found supporting the required D3D feature level and "
+        "shader model",
         MGDF_LOG_ERROR);
     return false;
-  } else {
-    LOG("Created device with D3D Feature level: "
-            << _rtD3dDevice->GetFeatureLevel(),
-        MGDF_LOG_LOW);
   }
 
-  const D2D1_FACTORY_OPTIONS options{
-#if defined(DEBUG) || defined(_DEBUG)
-      .debugLevel = D2D1_DEBUG_LEVEL_INFORMATION
-#else
-      .debugLevel = D2D1_DEBUG_LEVEL_NONE
-#endif
+  const D3D12_COMMAND_QUEUE_DESC directDesc{.Type =
+                                                D3D12_COMMAND_LIST_TYPE_DIRECT};
+  const D3D12_COMMAND_QUEUE_DESC computeDesc{
+      .Type = D3D12_COMMAND_LIST_TYPE_COMPUTE};
+  const D3D12_COMMAND_QUEUE_DESC copyDesc{.Type = D3D12_COMMAND_LIST_TYPE_COPY};
+  if (FAILED(_rtD3dDevice->CreateCommandQueue(
+          &directDesc, IID_PPV_ARGS(_rtDirectQueue.Assign()))) ||
+      FAILED(_rtD3dDevice->CreateCommandQueue(
+          &computeDesc, IID_PPV_ARGS(_rtComputeQueue.Assign()))) ||
+      FAILED(_rtD3dDevice->CreateCommandQueue(
+          &copyDesc, IID_PPV_ARGS(_rtCopyQueue.Assign())))) {
+    FATALERROR(this, "Failed to create D3D12 command queues");
+  }
+
+  if (FAILED(_rtD3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE,
+                                       IID_PPV_ARGS(_rtFrameFence.Assign())))) {
+    FATALERROR(this, "Failed to create frame fence");
+  }
+  _rtFrameOrdinal = 0;
+  ::SecureZeroMemory(_rtSlotFence, sizeof(_rtSlotFence));
+  _rtFenceEvent = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (!_rtFenceEvent) {
+    FATALERROR(this, "Failed to create frame fence event");
+  }
+
+  const D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc{
+      .Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+      .NumDescriptors = BACKBUFFER_COUNT,
   };
-
-  if (FAILED(::D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, options,
-                                 _rtD2dFactory.Assign()))) {
-    FATALERROR(this, "Unable to create ID2DFactory1");
+  if (FAILED(_rtD3dDevice->CreateDescriptorHeap(
+          &rtvHeapDesc, IID_PPV_ARGS(_rtRTVHeap.Assign())))) {
+    FATALERROR(this, "Failed to create RTV descriptor heap");
   }
+  _rtRTVDescriptorSize = _rtD3dDevice->GetDescriptorHandleIncrementSize(
+      D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
-  ComObject<IDXGIDevice1> dxgiDevice;
-  if (FAILED(_rtD3dDevice->QueryInterface<IDXGIDevice1>(dxgiDevice.Assign()))) {
-    FATALERROR(this, "Unable to acquire IDXGIDevice from ID3D11Device");
+  // command list used to clear the backbuffer when the module doesn't draw
+  for (UINT32 i = 0; i < FRAMES_IN_FLIGHT; ++i) {
+    if (FAILED(_rtD3dDevice->CreateCommandAllocator(
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            IID_PPV_ARGS(_rtClearAllocators[i].Assign())))) {
+      FATALERROR(this, "Failed to create clear command allocator");
+    }
   }
-
-  if (FAILED(_rtD2dFactory->CreateDevice(dxgiDevice, _rtD2dDevice.Assign()))) {
-    FATALERROR(this, "Unable to create ID2D1Device");
+  if (FAILED(_rtD3dDevice->CreateCommandList(
+          0, D3D12_COMMAND_LIST_TYPE_DIRECT, _rtClearAllocators[0], nullptr,
+          IID_PPV_ARGS(_rtClearList.Assign())))) {
+    FATALERROR(this, "Failed to create clear command list");
   }
+  _rtClearList->Close();
 
   if (!RTCheckForDisplayChanges(window)) {
     return false;
   }
-  RTOnInitDevices(_rtD3dDevice, _rtD2dDevice);
+  RTOnInitDevices(_rtD3dDevice, _rtDirectQueue, _rtComputeQueue, _rtCopyQueue,
+                  _rtFrameFence);
 
   RECT windowSize;
   if (!::GetClientRect(window, &windowSize)) {
@@ -376,21 +416,69 @@ ComObject<IDXGIFactory6> D3DAppFramework::RTCreateDXGIFactory() {
   return factory;
 }
 
-void D3DAppFramework::RTPrepareToReinitD3D() {
+void D3DAppFramework::RTLogDeviceRemoved() {
+  if (!_rtD3dDevice) {
+    return;
+  }
   const HRESULT reason = _rtD3dDevice->GetDeviceRemovedReason();
   LOG("Device removed! DXGI_ERROR code " << reason, MGDF_LOG_ERROR);
+
+#if defined(DEBUG) || defined(_DEBUG)
+  ComObject<ID3D12DeviceRemovedExtendedData> dred;
+  if (SUCCEEDED(_rtD3dDevice->QueryInterface<ID3D12DeviceRemovedExtendedData>(
+          dred.Assign()))) {
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT breadcrumbs = {};
+    if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&breadcrumbs))) {
+      auto node = breadcrumbs.pHeadAutoBreadcrumbNode;
+      while (node) {
+        const UINT32 completed =
+            node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0;
+        LOG("DRED breadcrumb: completed " << completed << " of "
+                                          << node->BreadcrumbCount
+                                          << " ops on command list",
+            MGDF_LOG_ERROR);
+        node = node->pNext;
+      }
+    }
+    D3D12_DRED_PAGE_FAULT_OUTPUT pageFault = {};
+    if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&pageFault))) {
+      LOG("DRED page fault VA: " << pageFault.PageFaultVA, MGDF_LOG_ERROR);
+    }
+  }
+#endif
+}
+
+void D3DAppFramework::RTPrepareToReinitD3D() {
+  RTLogDeviceRemoved();
 
   _awaitingD3DReset.store(true);
   RTOnBeforeDeviceReset();
   RTUninitD3D();
 }
 
+void D3DAppFramework::RTWaitForFenceValue(UINT64 value) {
+  if (!_rtFrameFence || _rtFrameFence->GetCompletedValue() >= value) {
+    return;
+  }
+  if (SUCCEEDED(_rtFrameFence->SetEventOnCompletion(value, _rtFenceEvent))) {
+    ::WaitForSingleObject(_rtFenceEvent, INFINITE);
+  }
+}
+
+void D3DAppFramework::RTWaitForGPUIdle() {
+  if (!_rtFrameFence || !_rtDirectQueue) {
+    return;
+  }
+  const UINT64 idleValue = ++_rtFrameOrdinal;
+  if (SUCCEEDED(_rtDirectQueue->Signal(_rtFrameFence, idleValue))) {
+    RTWaitForFenceValue(idleValue);
+  }
+}
+
 void D3DAppFramework::RTUninitD3D() {
   LOG("Cleaning up Direct3D resources...", MGDF_LOG_LOW);
-  if (_rtImmediateContext) {
-    _rtImmediateContext->ClearState();
-    _rtImmediateContext->Flush();
-  }
+
+  RTWaitForGPUIdle();
 
   if (_rtSwapChain && _rtCurrentFullScreen.ExclusiveMode) {
     BOOL fullscreen = false;
@@ -401,39 +489,47 @@ void D3DAppFramework::RTUninitD3D() {
     }
   }
 
-  _rtBackBuffer.Clear();
-  _rtRenderTargetView.Clear();
-  _rtDepthStencilView.Clear();
-  _rtDepthStencilBuffer.Clear();
+  RTReleaseBackBuffers();
+  _rtClearList.Clear();
+  for (auto &allocator : _rtClearAllocators) {
+    allocator.Clear();
+  }
+  _rtRTVHeap.Clear();
   _rtSwapChain.Clear();
   _rtFactory.Clear();
-  _rtImmediateContext.Clear();
-  _rtD2dDevice.Clear();
-  _rtD2dFactory.Clear();
+  _rtFrameFence.Clear();
+  if (_rtFenceEvent) {
+    ::CloseHandle(_rtFenceEvent);
+    _rtFenceEvent = nullptr;
+  }
+  _rtFrameOrdinal = 0;
+  ::SecureZeroMemory(_rtSlotFence, sizeof(_rtSlotFence));
+  _rtDirectQueue.Clear();
+  _rtComputeQueue.Clear();
+  _rtCopyQueue.Clear();
+  _rtAdapter.Clear();
 
   if (_rtD3dDevice) {
 #if defined(_DEBUG)
-    ComObject<ID3D11Debug> debug;
+    ComObject<ID3D12DebugDevice> debug;
     const bool failed =
-        FAILED(_rtD3dDevice->QueryInterface<ID3D11Debug>(debug.Assign()));
+        FAILED(_rtD3dDevice->QueryInterface<ID3D12DebugDevice>(debug.Assign()));
 #endif
     _rtD3dDevice.Clear();
 #if defined(_DEBUG)
     if (!failed) {
-      debug->ReportLiveDeviceObjects(D3D11_RLDO_DETAIL |
-                                     D3D11_RLDO_IGNORE_INTERNAL);
+      debug->ReportLiveDeviceObjects(D3D12_RLDO_DETAIL |
+                                     D3D12_RLDO_IGNORE_INTERNAL);
     }
 #endif
   }
 }
 
 bool D3DAppFramework::RTCheckForDisplayChanges(const HWND window) {
-  ComObject<IDXGIDevice1> dxgiDevice;
-  if (FAILED(_rtD3dDevice->QueryInterface<IDXGIDevice1>(dxgiDevice.Assign()))) {
-    FATALERROR(this, "Unable to acquire IDXGIDevice from ID3D11Device");
+  if (!_rtAdapter) {
+    LOG("No adapter available to enumerate outputs", MGDF_LOG_ERROR);
+    return false;
   }
-  ComObject<IDXGIAdapter> adapter;
-  dxgiDevice->GetAdapter(adapter.Assign());
 
   UINT i = 0;
   ComObject<IDXGIOutput> currentOutput;
@@ -447,7 +543,7 @@ bool D3DAppFramework::RTCheckForDisplayChanges(const HWND window) {
   // with the app window
   LOG("Checking outputs to find best match for current window...",
       MGDF_LOG_HIGH);
-  while (adapter->EnumOutputs(i, currentOutput.Assign()) !=
+  while (_rtAdapter->EnumOutputs(i, currentOutput.Assign()) !=
          DXGI_ERROR_NOT_FOUND) {
     // Get the rectangle bounds of current output
     DXGI_OUTPUT_DESC desc;
@@ -612,8 +708,8 @@ void D3DAppFramework::RTReinitD3D(const HWND window) {
   constexpr int retryDelayMs = 1000;
   for (int attempt = 0; attempt <= maxRetries; ++attempt) {
     if (attempt > 0) {
-      LOG("D3D reinit attempt " << (attempt + 1) << " of "
-                                << (maxRetries + 1) << "...",
+      LOG("D3D reinit attempt " << (attempt + 1) << " of " << (maxRetries + 1)
+                                << "...",
           MGDF_LOG_LOW);
       RTUninitD3D();
       ::Sleep(retryDelayMs);
@@ -627,10 +723,9 @@ void D3DAppFramework::RTReinitD3D(const HWND window) {
 }
 
 bool D3DAppFramework::RTAllowTearing() {
-  return (_rtAllowTearing && !RTVSyncEnabled() &&
-          !(_rtCurrentFullScreen.FullScreen &&
-            _rtCurrentFullScreen.ExclusiveMode) &&
-          _rtSwapDesc.SampleDesc.Count == 1);
+  return (
+      _rtAllowTearing && !RTVSyncEnabled() &&
+      !(_rtCurrentFullScreen.FullScreen && _rtCurrentFullScreen.ExclusiveMode));
 }
 
 void D3DAppFramework::RTCreateSwapChain(const HWND window) {
@@ -639,31 +734,31 @@ void D3DAppFramework::RTCreateSwapChain(const HWND window) {
   }
 
   // ensure everything referencing the old swapchain is cleaned up
-  RTClearBackBuffer();
-  _rtImmediateContext->ClearState();
-  _rtImmediateContext->Flush();
+  RTWaitForGPUIdle();
+  RTReleaseBackBuffers();
+  _rtSwapChain.Clear();
 
   // don't use the member _rtFactory as that may have been created later
   // and isn't associated with the d3d device
-  ComObject<IDXGIDevice> dxgiDevice;
-  if (FAILED(_rtD3dDevice->QueryInterface<IDXGIDevice>(dxgiDevice.Assign()))) {
-    FATALERROR(this, "Unable to acquire IDXGIDevice from ID3D11Device");
-  }
-  ComObject<IDXGIAdapter> adapter;
-  dxgiDevice->GetAdapter(adapter.Assign());
   ComObject<IDXGIFactory2> factory;
-  adapter->GetParent(IID_PPV_ARGS(factory.Assign()));
+  if (FAILED(_rtAdapter->GetParent(IID_PPV_ARGS(factory.Assign())))) {
+    FATALERROR(this, "Unable to acquire IDXGIFactory2 from IDXGIAdapter");
+  }
 
   LOG("Creating swapchain...", MGDF_LOG_LOW);
-  if (FAILED(factory->CreateSwapChainForHwnd(_rtD3dDevice, window, &_rtSwapDesc,
-                                             nullptr, nullptr,
-                                             _rtSwapChain.Assign()))) {
+  ComObject<IDXGISwapChain1> swapChain;
+  if (FAILED(factory->CreateSwapChainForHwnd(_rtDirectQueue, window,
+                                             &_rtSwapDesc, nullptr, nullptr,
+                                             swapChain.Assign()))) {
     FATALERROR(this, "Failed to create swap chain");
+  }
+  _rtSwapChain = swapChain.As<IDXGISwapChain3>();
+  if (!_rtSwapChain) {
+    FATALERROR(this, "Failed to acquire IDXGISwapChain3");
   }
 
   if (_rtSwapDesc.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
-    _rtFrameWaitableObject =
-        _rtSwapChain.As<IDXGISwapChain2>()->GetFrameLatencyWaitableObject();
+    _rtFrameWaitableObject = _rtSwapChain->GetFrameLatencyWaitableObject();
   } else {
     _rtFrameWaitableObject = nullptr;
   }
@@ -675,30 +770,34 @@ void D3DAppFramework::RTCreateSwapChain(const HWND window) {
   }
 }
 
-void D3DAppFramework::RTClearBackBuffer() {
-  // Release the old views, as they hold references to the buffers we
-  // will be destroying.  Also release the old depth/stencil buffer.
-  _rtBackBuffer.Clear();
-  _rtRenderTargetView.Clear();
-  _rtDepthStencilView.Clear();
-  _rtDepthStencilBuffer.Clear();
+void D3DAppFramework::RTReleaseBackBuffers() {
+  for (auto &buffer : _rtBackBuffers) {
+    buffer.Clear();
+  }
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE D3DAppFramework::RTGetRTVHandle(
+    UINT32 index) const {
+  D3D12_CPU_DESCRIPTOR_HANDLE handle =
+      _rtRTVHeap->GetCPUDescriptorHandleForHeapStart();
+  handle.ptr += static_cast<SIZE_T>(index) * _rtRTVDescriptorSize;
+  return handle;
 }
 
 void D3DAppFramework::RTResizeBackBuffer() {
-  ID3D11RenderTargetView *nullRTView = nullptr;
-  _rtImmediateContext->OMSetRenderTargets(1, &nullRTView, nullptr);
-
-  RTClearBackBuffer();
+  // all in flight frames must be complete before the swapchain buffers can
+  // be released and resized
+  RTWaitForGPUIdle();
+  RTReleaseBackBuffers();
 
   LOG("Setting backbuffer to " << _rtSwapDesc.Width << "x"
                                << _rtSwapDesc.Height,
       MGDF_LOG_MEDIUM);
 
-  const HRESULT result =
-      _rtSwapChain->ResizeBuffers(0, _rtSwapDesc.Width, _rtSwapDesc.Height,
-                                  DXGI_FORMAT_UNKNOWN, _rtSwapDesc.Flags);
+  const HRESULT result = _rtSwapChain->ResizeBuffers(
+      BACKBUFFER_COUNT, _rtSwapDesc.Width, _rtSwapDesc.Height,
+      DXGI_FORMAT_UNKNOWN, _rtSwapDesc.Flags);
 
-  // Resize the swap chain and recreate the render target view.
   if (result == DXGI_ERROR_DEVICE_REMOVED ||
       result == DXGI_ERROR_DEVICE_RESET) {
     RTPrepareToReinitD3D();
@@ -707,61 +806,82 @@ void D3DAppFramework::RTResizeBackBuffer() {
     FATALERROR(this, "Failed to resize swapchain buffers");
   }
 
-  if (FAILED(_rtSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
-                                     (void **)_rtBackBuffer.Assign()))) {
-    FATALERROR(this, "Failed to get swapchain buffer");
+  for (UINT32 i = 0; i < BACKBUFFER_COUNT; ++i) {
+    if (FAILED(_rtSwapChain->GetBuffer(
+            i, IID_PPV_ARGS(_rtBackBuffers[i].Assign())))) {
+      FATALERROR(this, "Failed to get swapchain buffer");
+    }
+    _rtD3dDevice->CreateRenderTargetView(_rtBackBuffers[i], nullptr,
+                                         RTGetRTVHandle(i));
   }
-  if (FAILED(_rtD3dDevice->CreateRenderTargetView(
-          _rtBackBuffer, 0, _rtRenderTargetView.Assign()))) {
-    FATALERROR(this, "Failed to create render target view from backbuffer");
+  _rtBackBufferDesc = _rtBackBuffers[0]->GetDesc();
+
+  RTOnBackBufferChange();
+}
+
+void D3DAppFramework::RTBeginFrame() {
+  const UINT64 ordinal = _rtFrameOrdinal + 1;
+  const UINT32 slot = static_cast<UINT32>(ordinal % FRAMES_IN_FLIGHT);
+  const UINT64 completed = _rtFrameFence->GetCompletedValue();
+  // don't get more than FRAMES_IN_FLIGHT frames ahead of the GPU
+  if (completed < _rtSlotFence[slot]) {
+    RTWaitForFenceValue(_rtSlotFence[slot]);
   }
 
-  // Create the depth/stencil buffer and view.
-  const D3D11_TEXTURE2D_DESC depthStencilDesc{
-      .Width = _rtSwapDesc.Width,
-      .Height = _rtSwapDesc.Height,
-      .MipLevels = 1,
-      .ArraySize = 1,
-      .Format = DXGI_FORMAT_D24_UNORM_S8_UINT,
-      .SampleDesc =
-          {
-              .Count = _rtSwapDesc.SampleDesc.Count,
-              .Quality = _rtSwapDesc.SampleDesc.Quality,
-          },
-      .Usage = D3D11_USAGE_DEFAULT,
-      .BindFlags = D3D11_BIND_DEPTH_STENCIL,
-      .CPUAccessFlags = 0,
-      .MiscFlags = 0,
+  const UINT32 backBufferIndex = _rtSwapChain->GetCurrentBackBufferIndex();
+  _rtFrameInfo = MGDFFrameInfo{
+      .FrameOrdinal = ordinal,
+      .CompletedOrdinal = completed,
+      .FrameSlot = slot,
+      .FramesInFlight = FRAMES_IN_FLIGHT,
+      .BackBufferIndex = backBufferIndex,
+      .BackBuffer = _rtBackBuffers[backBufferIndex],
+      .BackBufferRTV = RTGetRTVHandle(backBufferIndex),
+      .BackBufferDesc = _rtBackBufferDesc,
   };
+}
 
-  if (FAILED(_rtD3dDevice->CreateTexture2D(&depthStencilDesc, 0,
-                                           _rtDepthStencilBuffer.Assign()))) {
-    FATALERROR(this, "Failed to create texture from depth stencil description");
+void D3DAppFramework::RTFallbackClear() {
+  const auto &allocator = _rtClearAllocators[_rtFrameInfo.FrameSlot];
+  if (FAILED(allocator->Reset()) ||
+      FAILED(_rtClearList->Reset(allocator, nullptr))) {
+    return;
   }
 
-  if (FAILED(_rtD3dDevice->CreateDepthStencilView(
-          _rtDepthStencilBuffer, 0, _rtDepthStencilView.Assign()))) {
-    FATALERROR(this,
-               "Failed to create depthStencilView from depth stencil buffer");
+  D3D12_RESOURCE_BARRIER barrier{
+      .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+      .Transition = {.pResource = _rtFrameInfo.BackBuffer,
+                     .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                     .StateBefore = D3D12_RESOURCE_STATE_PRESENT,
+                     .StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET}};
+  _rtClearList->ResourceBarrier(1, &barrier);
+
+  const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};  // RGBA
+  _rtClearList->ClearRenderTargetView(_rtFrameInfo.BackBufferRTV, black, 0,
+                                      nullptr);
+
+  std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+  _rtClearList->ResourceBarrier(1, &barrier);
+
+  if (SUCCEEDED(_rtClearList->Close())) {
+    ID3D12CommandList *lists[] = {_rtClearList};
+    _rtDirectQueue->ExecuteCommandLists(1, lists);
   }
+}
 
-  // Bind the render target view and depth/stencil view to the pipeline.
-  _rtImmediateContext->OMSetRenderTargets(1, _rtRenderTargetView.AsArray(),
-                                          _rtDepthStencilView);
+bool D3DAppFramework::RTPresent() {
+  const HRESULT result =
+      _rtSwapChain->Present(RTVSyncEnabled() ? 1 : 0,
+                            RTAllowTearing() ? DXGI_PRESENT_ALLOW_TEARING : 0);
 
-  // Set the viewport transform.
-  const D3D11_VIEWPORT viewPort{
-      .TopLeftX = 0,
-      .TopLeftY = 0,
-      .Width = static_cast<float>(_rtSwapDesc.Width),
-      .Height = static_cast<float>(_rtSwapDesc.Height),
-      .MinDepth = 0.0f,
-      .MaxDepth = 1.0f,
-  };
-
-  _rtImmediateContext->RSSetViewports(1, &viewPort);
-
-  RTOnBackBufferChange(_rtBackBuffer, _rtDepthStencilBuffer);
+  if (result == DXGI_ERROR_DEVICE_REMOVED ||
+      result == DXGI_ERROR_DEVICE_RESET) {
+    RTPrepareToReinitD3D();
+    return false;
+  } else if (FAILED(result)) {
+    FATALERROR(this, "Direct3d Present1 failed");
+  }
+  return true;
 }
 
 void D3DAppFramework::PushRTMessage(
@@ -969,11 +1089,8 @@ INT32 D3DAppFramework::Run() {
                 // fullscreen state
                 LOG("Switching to exclusive fullscreen on primary output",
                     MGDF_LOG_LOW);
-                ComObject<IDXGIDevice> device = _rtD3dDevice.As<IDXGIDevice>();
-                ComObject<IDXGIAdapter> adapter;
-                device->GetAdapter(adapter.Assign());
                 ComObject<IDXGIOutput> primary;
-                if (FAILED(adapter->EnumOutputs(0, primary.Assign()))) {
+                if (FAILED(_rtAdapter->EnumOutputs(0, primary.Assign()))) {
                   FATALERROR(this, "Failed to get primary output");
                 }
                 if (FAILED(_rtSwapChain->SetFullscreenState(true, primary))) {
@@ -995,35 +1112,25 @@ INT32 D3DAppFramework::Run() {
               }
             }
 
-            const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};  // RGBA
-            _rtImmediateContext->ClearRenderTargetView(_rtRenderTargetView,
-                                                       &black[0]);
-            _rtImmediateContext->ClearDepthStencilView(
-                _rtDepthStencilView, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL,
-                1.0f, 0);
+            RTBeginFrame();
 
-            RTOnDraw();
-
-            HRESULT result = S_OK;
-            {
-              result = _rtSwapChain->Present(
-                  RTVSyncEnabled() ? 1 : 0,
-                  RTAllowTearing() ? DXGI_PRESENT_ALLOW_TEARING : 0);
+            // the module receives the backbuffer in PRESENT state and must
+            // return it to PRESENT state. If it didn't draw, clear the
+            // backbuffer so we don't present stale garbage
+            if (!RTOnDraw()) {
+              RTFallbackClear();
             }
 
-            if (result == DXGI_ERROR_DEVICE_REMOVED ||
-                result == DXGI_ERROR_DEVICE_RESET) {
-              RTPrepareToReinitD3D();
-            } else if (FAILED(result)) {
-              FATALERROR(this, "Direct3d Present1 failed");
-            } else if (_rtSwapDesc.SwapEffect ==
-                           DXGI_SWAP_EFFECT_FLIP_DISCARD ||
-                       _rtSwapDesc.SwapEffect ==
-                           DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) {
-              // using flip modes means we need to re-bind the backbuffer to a
-              // render target after each present
-              _rtImmediateContext->OMSetRenderTargets(
-                  1, _rtRenderTargetView.AsArray(), _rtDepthStencilView);
+            if (RTPresent()) {
+              RTOnAfterPresent();
+
+              const UINT64 signalled = _rtFrameInfo.FrameOrdinal;
+              if (FAILED(_rtDirectQueue->Signal(_rtFrameFence, signalled))) {
+                RTPrepareToReinitD3D();
+              } else {
+                _rtSlotFence[_rtFrameInfo.FrameSlot] = signalled;
+                _rtFrameOrdinal = signalled;
+              }
             }
           }
         }

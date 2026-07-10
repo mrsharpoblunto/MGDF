@@ -27,6 +27,13 @@ typedef BOOL(WINAPI *MINIDUMPWRITEDUMP)(
 using namespace MGDF;
 using namespace MGDF::core;
 
+// D3D12 Agility SDK exports - tells the D3D12 loader to use the redistributed
+// D3D12Core.dll copied to the D3D12 subdirectory at build time
+extern "C" {
+__declspec(dllexport) extern const UINT D3D12SDKVersion = D3D12_SDK_VERSION;
+__declspec(dllexport) extern const char *D3D12SDKPath = ".\\D3D12\\";
+}
+
 #if defined(_DEBUG)
 #define new new (_NORMAL_BLOCK, __FILE__, __LINE__)
 #endif

@@ -26,21 +26,15 @@ extern "C" __declspec(dllexport) HRESULT GetModule(IMGDFModule **module) {
 
 // specify to the framework what kind of d3d device features we want/require
 extern "C" __declspec(dllexport) UINT64
-    GetCompatibleFeatureLevels(D3D_FEATURE_LEVEL *levels,
-                               UINT64 *featureLevelsSize) {
-  if (*featureLevelsSize != 1) {
-    *featureLevelsSize = 1;
-    return 1;
-  } else {
-    levels[0] = D3D_FEATURE_LEVEL_9_3;
-    return 0;
-  }
+GetRequiredDeviceCapabilities(MGDFDeviceCapabilities *caps) {
+  caps->MinFeatureLevel = D3D_FEATURE_LEVEL_12_0;
+  caps->MinShaderModel = D3D_SHADER_MODEL_6_6;
+  return 0;
 }
 
 // register custom archive handlers
-extern "C" __declspec(dllexport) HRESULT
-    GetCustomArchiveHandlers(IMGDFArchiveHandler **list, UINT64 *length,
-                             IMGDFLogger *logger) {
+extern "C" __declspec(dllexport) HRESULT GetCustomArchiveHandlers(
+    IMGDFArchiveHandler **list, UINT64 *length, IMGDFLogger *logger) {
   *length = 1;
   if (!list) {
     return S_OK;

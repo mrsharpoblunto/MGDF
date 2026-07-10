@@ -61,18 +61,22 @@ class Host : public IMGDFRenderHost, public IMGDFSimHost {
   void STDisposeModule();
 
   void RTBeforeFirstDraw();
-  void RTSetDevices(const ComObject<ID3D11Device> &device,
-                    const ComObject<ID2D1Device> &d2dDevice);
-  void RTDraw(double alpha);
+  void RTSetDevices(const ComObject<ID3D12Device10> &device,
+                    const ComObject<ID3D12CommandQueue> &directQueue,
+                    const ComObject<ID3D12CommandQueue> &computeQueue,
+                    const ComObject<ID3D12CommandQueue> &copyQueue);
+  void RTSetFrameFence(const ComObject<ID3D12Fence> &fence);
+  void RTSetCurrentFrame(const MGDFFrameInfo &frame);
+  void RTSetBackBufferDescription(const D3D12_RESOURCE_DESC &desc);
+  bool RTDraw(double alpha);
+  void RTAfterPresent();
   void RTBeforeBackBufferChange();
-  void RTBackBufferChange(const ComObject<ID3D11Texture2D> &backBuffer,
-                          const ComObject<ID3D11Texture2D> &depthStencilBuffer);
+  void RTBackBufferChange();
   void RTBeforeDeviceReset();
   void RTDeviceReset();
   void RTShutDown();
 
-  UINT64 GetCompatibleD3DFeatureLevels(D3D_FEATURE_LEVEL *levels,
-                                       UINT64 *featureLevelsSize);
+  void GetRequiredDeviceCapabilities(MGDFDeviceCapabilities &caps);
   ComObject<RenderSettingsManager> GetRenderSettingsImpl();
   ComObject<input::IInputManagerComponent> GetInputManagerImpl();
   ComObject<Debug> GetDebugImpl();
@@ -107,20 +111,22 @@ class Host : public IMGDFRenderHost, public IMGDFSimHost {
   void __stdcall GetInput(IMGDFInputManager **manager) final;
   void __stdcall ShutDown() final;
 
+  // ICommonHost methods
+  void __stdcall GetD3D12Device(ID3D12Device10 **device) final;
+
   // IRenderHost methods
-  void __stdcall GetD3DDevice(ID3D11Device **device) final;
-  void __stdcall GetD2DDevice(ID2D1Device **device) final;
-  BOOL __stdcall SetBackBufferRenderTarget(ID2D1DeviceContext *context) final;
-  void __stdcall GetBackBuffer(ID3D11Texture2D **backbuffer) final;
-  void __stdcall GetDepthStencilBuffer(ID3D11Texture2D **depthStencil) final;
-  void __stdcall GetBackBufferDescription(
-      D3D11_TEXTURE2D_DESC *backBufferDesc,
-      D3D11_TEXTURE2D_DESC *depthStencilBufferDesc) final;
+  void __stdcall GetDirectQueue(ID3D12CommandQueue **queue) final;
+  void __stdcall GetComputeQueue(ID3D12CommandQueue **queue) final;
+  void __stdcall GetCopyQueue(ID3D12CommandQueue **queue) final;
+  void __stdcall GetCurrentFrame(MGDFFrameInfo *info) final;
+  void __stdcall GetFrameFence(ID3D12Fence **fence) final;
+  void __stdcall GetBackBufferDescription(D3D12_RESOURCE_DESC *desc) final;
+  HRESULT __stdcall CreateGPUCounter(IMGDFMetric *metric,
+                                     IMGDFGPUCounter **counter) final;
+  HRESULT __stdcall BeginD2DDraw(ID2D1DeviceContext **context) final;
+  HRESULT __stdcall EndD2DDraw() final;
 
   HRESULT __stdcall CreateCPUCounter(IMGDFMetric *metric,
-                                     IMGDFPerformanceCounter **counter) final;
-  HRESULT __stdcall CreateGPUCounter(IMGDFMetric *metric,
-                                     ID3D11DeviceContext *context,
                                      IMGDFPerformanceCounter **counter) final;
 
   HRESULT __stdcall CreateCounterMetric(const small *name,
@@ -176,10 +182,13 @@ class Host : public IMGDFRenderHost, public IMGDFSimHost {
   ComObject<RenderSettingsManager> _renderSettings;
   ComObject<StatisticsManager> _stats;
 
-  ComObject<ID3D11Device> _d3dDevice;
-  ComObject<ID2D1Device> _d2dDevice;
-  ComObject<ID3D11Texture2D> _backBuffer;
-  ComObject<ID3D11Texture2D> _depthStencilBuffer;
+  ComObject<ID3D12Device10> _d3d12Device;
+  ComObject<ID3D12CommandQueue> _directQueue;
+  ComObject<ID3D12CommandQueue> _computeQueue;
+  ComObject<ID3D12CommandQueue> _copyQueue;
+  ComObject<ID3D12Fence> _frameFence;
+  MGDFFrameInfo _currentFrame;
+  D3D12_RESOURCE_DESC _backBufferDesc;
 
   std::mutex _mutex;
   MGDFVersion _version;

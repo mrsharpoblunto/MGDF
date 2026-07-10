@@ -1,8 +1,7 @@
 #pragma once
 
 #include <MGDF/MGDF.h>
-#include <d3d11.h>
-#include <d3d11_1.h>
+#include <dxgi1_6.h>
 
 #include <MGDF/ComObject.hpp>
 #include <atomic>
@@ -83,7 +82,7 @@ class RenderSettingsManager : public ComBase<IMGDFRenderSettingsManager> {
   void __stdcall GetPreferences(IMGDFPreferenceSet **preferences) final;
 
   void LoadPreferences(const ComObject<IMGDFGame> &game);
-  void InitFromDevice(const ComObject<ID3D11Device> &d3dDevice);
+  void InitFromDevice(const ComObject<ID3D12Device10> &d3dDevice);
   bool IsBackBufferChangePending();
   void OnResetSwapChain(DXGI_SWAP_CHAIN_DESC1 &desc,
                         DXGI_SWAP_CHAIN_FULLSCREEN_DESC &fullscreenDesc,

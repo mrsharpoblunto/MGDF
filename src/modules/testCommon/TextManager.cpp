@@ -56,8 +56,8 @@ float TextManagerState::ThumbHeight(UINT32 screenHeight) const {
     return static_cast<float>(screenHeight);
   }
   return (std::max)(30.0f, static_cast<float>(screenHeight) *
-                             static_cast<float>(visible) /
-                             static_cast<float>(_lines.size()));
+                               static_cast<float>(visible) /
+                               static_cast<float>(_lines.size()));
 }
 
 void TextManagerState::Scroll(INT32 lines, UINT32 screenHeight) {
@@ -82,8 +82,7 @@ void TextManagerState::SetScroll(float mouseY, UINT32 screenHeight) {
   // normalized 0 = oldest output at the top of the view,
   // 1 = pinned to the newest output at the bottom
   _scrollOffset =
-      maxOffset -
-      static_cast<size_t>(std::lround(normalized * maxOffset));
+      maxOffset - static_cast<size_t>(std::lround(normalized * maxOffset));
 }
 
 void TextManagerState::SetStatus(TextColor color, const std::string &text) {
@@ -96,19 +95,13 @@ void TextManagerState::SetStatus(TextColor color, const std::string &text) {
 
 TextManager::~TextManager() { BeforeDeviceReset(); }
 
-void TextManager::BeforeBackBufferChange() {
-  if (_d2dContext) {
-    _d2dContext->SetTarget(nullptr);
-  }
-}
+void TextManager::BeforeBackBufferChange() { ClearD2DResources(); }
 
-void TextManager::BackBufferChange() {
-  if (_d2dContext) {
-    _renderHost->SetBackBufferRenderTarget(_d2dContext);
-  }
-}
+void TextManager::BackBufferChange() {}
 
-void TextManager::BeforeDeviceReset() {
+void TextManager::BeforeDeviceReset() { ClearD2DResources(); }
+
+void TextManager::ClearD2DResources() {
   _whiteBrush.Clear();
   _redBrush.Clear();
   _greenBrush.Clear();
@@ -126,53 +119,61 @@ void TextManager::SetState(TextManagerState &state) {
   _state = std::move(state);
 }
 
-void TextManager::DrawText() {
-  if (!_d2dContext) {
-    ComObject<ID2D1Device> d2dDevice;
-    _renderHost->GetD2DDevice(d2dDevice.Assign());
-    if (FAILED(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-                                              _d2dContext.Assign()))) {
-      FATALERROR(_renderHost, "Unable to create ID2D1DeviceContext");
-    }
-    BackBufferChange();
+bool TextManager::InitD2DResources(
+    const ComObject<ID2D1DeviceContext> &context) {
+  if (_d2dContext == context) {
+    return true;
+  }
+  ClearD2DResources();
+  _d2dContext = context;
 
-    if (FAILED(DWriteCreateFactory(
-            DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory1),
-            reinterpret_cast<IUnknown **>(_dWriteFactory.Assign())))) {
-      FATALERROR(_renderHost, "Unable to create IDWriteFactory");
-    }
+  if (FAILED(DWriteCreateFactory(
+          DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory1),
+          reinterpret_cast<IUnknown **>(_dWriteFactory.Assign())))) {
+    FATALERROR(_renderHost, "Unable to create IDWriteFactory");
+  }
 
-    ComObject<IDWriteFontCollection> fontCollection;
-    if (FAILED(
-            _dWriteFactory->GetSystemFontCollection(fontCollection.Assign()))) {
-      FATALERROR(_renderHost, "Unable to get  font collection");
-    }
+  ComObject<IDWriteFontCollection> fontCollection;
+  if (FAILED(
+          _dWriteFactory->GetSystemFontCollection(fontCollection.Assign()))) {
+    FATALERROR(_renderHost, "Unable to get  font collection");
+  }
 
-    if (FAILED(_dWriteFactory->CreateTextFormat(
-            L"Arial", fontCollection, DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 22, L"",
-            _textFormat.Assign()))) {
-      FATALERROR(_renderHost, "Unable to create text format");
-    }
+  if (FAILED(_dWriteFactory->CreateTextFormat(
+          L"Arial", fontCollection, DWRITE_FONT_WEIGHT_NORMAL,
+          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 22, L"",
+          _textFormat.Assign()))) {
+    FATALERROR(_renderHost, "Unable to create text format");
+  }
 
-    D2D1_COLOR_F color;
-    color.a = color.r = color.g = color.b = 1.0f;
-    if (FAILED(
-            _d2dContext->CreateSolidColorBrush(color, _whiteBrush.Assign()))) {
-      FATALERROR(_renderHost, "Unable to create white color brush");
-    }
+  D2D1_COLOR_F color;
+  color.a = color.r = color.g = color.b = 1.0f;
+  if (FAILED(_d2dContext->CreateSolidColorBrush(color, _whiteBrush.Assign()))) {
+    FATALERROR(_renderHost, "Unable to create white color brush");
+  }
 
-    color.g = color.b = 0.5f;
-    if (FAILED(_d2dContext->CreateSolidColorBrush(color, _redBrush.Assign()))) {
-      FATALERROR(_renderHost, "Unable to create red color brush");
-    }
+  color.g = color.b = 0.5f;
+  if (FAILED(_d2dContext->CreateSolidColorBrush(color, _redBrush.Assign()))) {
+    FATALERROR(_renderHost, "Unable to create red color brush");
+  }
 
-    color.g = 1.0f;
-    color.r = 0.5f;
-    if (FAILED(
-            _d2dContext->CreateSolidColorBrush(color, _greenBrush.Assign()))) {
-      FATALERROR(_renderHost, "Unable to create green color brush");
-    }
+  color.g = 1.0f;
+  color.r = 0.5f;
+  if (FAILED(_d2dContext->CreateSolidColorBrush(color, _greenBrush.Assign()))) {
+    FATALERROR(_renderHost, "Unable to create green color brush");
+  }
+  return true;
+}
+
+bool TextManager::DrawText() {
+  // d2d drawing is unavailable until the host implements it via D3D11On12
+  ComObject<ID2D1DeviceContext> context;
+  if (FAILED(_renderHost->BeginD2DDraw(context.Assign()))) {
+    return false;
+  }
+  if (!InitD2DResources(context)) {
+    _renderHost->EndD2DDraw();
+    return false;
   }
 
   const UINT32 screenX = _settings->GetScreenX();
@@ -188,8 +189,6 @@ void TextManager::DrawText() {
           ? ((static_cast<UINT32>(remaining) * TextManagerState::LINE_HEIGHT) -
              TextManagerState::LINE_HEIGHT)
           : (screenY - TextManagerState::LINE_HEIGHT);
-
-  _d2dContext->BeginDraw();
 
   for (auto it = _state._lines.begin() + offset; it != _state._lines.end();
        ++it) {
@@ -258,7 +257,8 @@ void TextManager::DrawText() {
     _whiteBrush->SetOpacity(1.0f);
   }
 
-  _d2dContext->EndDraw();
+  _renderHost->EndD2DDraw();
+  return true;
 }
 
 }  // namespace Test

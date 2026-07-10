@@ -12,4 +12,3 @@
   }
 
 constexpr auto TIMER_SAMPLES = 60;
-constexpr auto GPU_TIMER_BUFFER = 8;

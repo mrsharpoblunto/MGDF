@@ -30,12 +30,20 @@
     },
     {
       "name": "curl",
-      "features": ["websockets"],
+      "features": [
+        "websockets"
+      ],
       "version>=": "8.10.1"
     },
     {
       "name": "civetweb",
       "version>=": "1.16"
+    },
+    {
+      "name": "directx12-agility"
+    },
+    {
+      "name": "directx-headers"
     }
   ]
 }

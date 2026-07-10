@@ -161,25 +161,32 @@ RenderSettingsManager::RenderSettingsManager()
       _maxFrameLatency(1) {}
 
 void RenderSettingsManager::InitFromDevice(
-    const ComObject<ID3D11Device> &d3dDevice) {
+    const ComObject<ID3D12Device10> &d3dDevice) {
   _ASSERTE(d3dDevice);
 
   std::lock_guard<std::mutex> lock(_mutex);
   Cleanup();
 
-  // determine the supported multisampling settings for this device
-  for (UINT32 i = 1; i < D3D11_MAX_MULTISAMPLE_SAMPLE_COUNT; ++i) {
-    UINT32 quality = 0;
+  // determine the supported multisampling settings for this device. The
+  // swapchain is always single sampled, these settings are advisory for
+  // module created render targets
+  for (UINT32 i = 1; i <= D3D12_MAX_MULTISAMPLE_SAMPLE_COUNT; ++i) {
+    D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels{
+        .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+        .SampleCount = i,
+        .Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE,
+    };
     // TODO do we need to handle cases of support being different for SDR and
     // HDR render targets?
-    if (FAILED(d3dDevice->CheckMultisampleQualityLevels(
-            DXGI_FORMAT_R16G16B16A16_FLOAT, i, &quality)) ||
-        quality == 0) {
+    if (FAILED(d3dDevice->CheckFeatureSupport(
+            D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &levels,
+            sizeof(levels))) ||
+        levels.NumQualityLevels == 0) {
       continue;
     }
     LOG("Found valid multisample level " << i, MGDF_LOG_MEDIUM);
     _multiSampleLevels.push_back(i);
-    _multiSampleQuality[i] = quality;
+    _multiSampleQuality[i] = levels.NumQualityLevels;
   }
 }
 
@@ -411,7 +418,7 @@ void RenderSettingsManager::OnResetSwapChain(
                                        : _currentOutputDisplayInfo.Height)
           : windowSize.bottom;
   desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
-  desc.BufferCount = 2;
+  desc.BufferCount = 3;
   desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
   desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
   desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
@@ -432,9 +439,10 @@ void RenderSettingsManager::OnResetSwapChain(
     desc.Format = _sdrBackBufferFormat;
   }
 
-  desc.SampleDesc.Count = _backBufferMultiSampleLevel;
-  desc.SampleDesc.Quality =
-      _multiSampleQuality[_backBufferMultiSampleLevel] - 1;
+  // flip model swapchains don't support MSAA, any multisampling is
+  // resolved by the module into the backbuffer
+  desc.SampleDesc.Count = 1;
+  desc.SampleDesc.Quality = 0;
   desc.Scaling = DXGI_SCALING_STRETCH;
   desc.Stereo = false;
 
