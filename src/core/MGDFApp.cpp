@@ -81,6 +81,7 @@ std::unique_ptr<IRenderBackend> MGDFApp::CreateRenderBackend(
     return std::make_unique<D3D12RenderBackend>(
         factory, _host->GetGraphicsRequirements(),
         [this](const char *sender, const char *message) {
+          RTLogDXGIMessages();
           FatalError(sender, message);
         });
   }
@@ -88,6 +89,7 @@ std::unique_ptr<IRenderBackend> MGDFApp::CreateRenderBackend(
       factory,
       GetD3D11FeatureLevels(_host->GetGraphicsRequirements().MinFeatureLevel),
       [this](const char *sender, const char *message) {
+        RTLogDXGIMessages();
         FatalError(sender, message);
       });
 }

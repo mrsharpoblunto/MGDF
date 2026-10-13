@@ -1,6 +1,7 @@
 #pragma once
 
 #include <dxgi1_6.h>
+#include <dxgidebug.h>
 
 #include <MGDF/ComObject.hpp>
 #include <atomic>
@@ -78,6 +79,7 @@ class D3DAppFramework {
 
   void CloseWindow();
   void QueueResetDevice();
+  void RTLogDXGIMessages();
   void RTWaitForGpuIdle();
 
  private:
@@ -97,10 +99,13 @@ class D3DAppFramework {
   void PushRTMessage(
       DisplayChangeType type,
       std::function<void(DisplayChangeMessage &)> genMessage = nullptr);
-  bool PopRTMessage(std::optional<DisplayChangeMessage> &message);
+  std::optional<DisplayChangeMessage> PopRTMessage();
 
   // Render thread variables
   ComObject<IDXGIFactory6> _rtFactory;
+#if defined(_DEBUG)
+  ComObject<IDXGIInfoQueue> _rtDXGIInfoQueue;
+#endif
   ComObject<IDXGIAdapter> _rtAdapter;
   std::unique_ptr<IRenderBackend> _rtRenderBackend;
   DXGI_SWAP_CHAIN_DESC1 _rtSwapDesc;

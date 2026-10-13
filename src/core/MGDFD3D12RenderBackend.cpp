@@ -346,7 +346,19 @@ void D3D12RenderBackend::RTClear() {
 HRESULT D3D12RenderBackend::RTPresent(UINT syncInterval, UINT flags) {
   if (!(_swapDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) || syncInterval)
     flags &= ~DXGI_PRESENT_ALLOW_TEARING;
-  return _swapChain->Present(syncInterval, flags);
+  const HRESULT result = _swapChain->Present(syncInterval, flags);
+  if (FAILED(result)) {
+    BOOL fullscreen = FALSE;
+    const HRESULT stateResult =
+        _swapChain->GetFullscreenState(&fullscreen, nullptr);
+    LOG("D3D12 Present failed (HRESULT 0x"
+            << std::hex << result << ", swapchain flags 0x" << _swapDesc.Flags
+            << ", present flags 0x" << flags << ", sync interval " << std::dec
+            << syncInterval << ", fullscreen " << fullscreen
+            << ", state HRESULT 0x" << std::hex << stateResult << ")",
+        MGDF_LOG_ERROR);
+  }
+  return result;
 }
 
 HRESULT D3D12RenderBackend::RTEndFrame() {

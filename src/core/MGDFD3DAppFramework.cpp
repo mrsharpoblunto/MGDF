@@ -202,6 +202,17 @@ void D3DAppFramework::InitRawInput() {
 bool D3DAppFramework::RTInitD3D(const HWND window) {
   LOG("Initializing Direct3D...", MGDF_LOG_LOW);
 
+#if defined(_DEBUG)
+  const HRESULT debugResult =
+      DXGIGetDebugInterface1(0, IID_PPV_ARGS(_rtDXGIInfoQueue.Assign()));
+  if (FAILED(debugResult)) {
+    LOG("DXGIGetDebugInterface1 failed (HRESULT 0x" << std::hex << debugResult
+                                                    << ")",
+        MGDF_LOG_ERROR);
+  } else {
+    LOG("DXGI debug info queue enabled", MGDF_LOG_LOW);
+  }
+#endif
   _rtFactory = RTCreateDXGIFactory();
 
   if (!_rtRenderBackend->RTInit()) {
@@ -327,6 +338,10 @@ void D3DAppFramework::RTUninitD3D() {
   }
   _hasSwapChain.store(false);
   _rtFactory.Clear();
+  RTLogDXGIMessages();
+#if defined(_DEBUG)
+  _rtDXGIInfoQueue.Clear();
+#endif
 }
 
 void D3DAppFramework::RTWaitForGpuIdle() {
@@ -527,6 +542,29 @@ void D3DAppFramework::RTReinitD3D(const HWND window) {
   FATALERROR(this, "Failed to reinitialize D3D after multiple attempts");
 }
 
+void D3DAppFramework::RTLogDXGIMessages() {
+#if defined(_DEBUG)
+  if (!_rtDXGIInfoQueue) return;
+  const auto count = _rtDXGIInfoQueue->GetNumStoredMessages(DXGI_DEBUG_DXGI);
+  for (UINT64 i = 0; i < count; ++i) {
+    SIZE_T size = 0;
+    if (FAILED(
+            _rtDXGIInfoQueue->GetMessage(DXGI_DEBUG_DXGI, i, nullptr, &size)))
+      continue;
+    std::vector<BYTE> buffer(size);
+    auto message = reinterpret_cast<DXGI_INFO_QUEUE_MESSAGE *>(buffer.data());
+    if (SUCCEEDED(
+            _rtDXGIInfoQueue->GetMessage(DXGI_DEBUG_DXGI, i, message, &size))) {
+      LOG("DXGI debug queue [" << message->ID << "]: " << message->pDescription,
+          message->Severity <= DXGI_INFO_QUEUE_MESSAGE_SEVERITY_ERROR
+              ? MGDF_LOG_ERROR
+              : MGDF_LOG_LOW);
+    }
+  }
+  _rtDXGIInfoQueue->ClearStoredMessages(DXGI_DEBUG_DXGI);
+#endif
+}
+
 bool D3DAppFramework::RTAllowTearing() {
   return ((_rtSwapDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) &&
           !(_rtCurrentFullScreen.FullScreen &&
@@ -545,12 +583,14 @@ void D3DAppFramework::RTCreateSwapChain(const HWND window) {
   RTWaitForGpuIdle();
   _rtRenderBackend->RTCreateSwapChain(window, _rtSwapDesc,
                                       RTGetMaxFrameLatency());
+  RTLogDXGIMessages();
   _hasSwapChain.store(true);
 }
 
 void D3DAppFramework::RTResizeBackBuffer() {
   RTWaitForGpuIdle();
   const HRESULT result = _rtRenderBackend->RTResizeBackBuffer(_rtSwapDesc);
+  RTLogDXGIMessages();
 
   // Resize the swap chain and recreate the render target view.
   if (result == DXGI_ERROR_DEVICE_REMOVED ||
@@ -558,7 +598,8 @@ void D3DAppFramework::RTResizeBackBuffer() {
     RTPrepareToReinitD3D();
     return;
   } else if (FAILED(result)) {
-    FATALERROR(this, "Failed to resize swapchain buffers");
+    FATALERROR(this, "RTResizeBackBuffer failed (HRESULT 0x" << std::hex
+                                                             << result << ")");
   }
 
   RTOnBackBufferChange(*_rtRenderBackend);
@@ -579,15 +620,12 @@ void D3DAppFramework::PushRTMessage(
   }
 }
 
-bool D3DAppFramework::PopRTMessage(
-    std::optional<DisplayChangeMessage> &message) {
+std::optional<DisplayChangeMessage> D3DAppFramework::PopRTMessage() {
   std::lock_guard<std::mutex> lock(_displayChangeMutex);
-  if (!_pendingDisplayChanges.empty()) {
-    message = _pendingDisplayChanges.front();
-    _pendingDisplayChanges.pop_front();
-    return true;
-  }
-  return false;
+  if (_pendingDisplayChanges.empty()) return std::nullopt;
+  const auto message = _pendingDisplayChanges.front();
+  _pendingDisplayChanges.pop_front();
+  return message;
 }
 
 void D3DAppFramework::QueueResetDevice() { _awaitingD3DReset.store(false); }
@@ -654,9 +692,20 @@ INT32 D3DAppFramework::Run() {
               _rtFactory = RTCreateDXGIFactory();
             }
 
-            // get the most recent display change message (if any)
-            std::optional<DisplayChangeMessage> displayChange;
-            if (PopRTMessage(displayChange) || !dxgiFactoryIsCurrent) {
+            bool displayChanged = false;
+            std::optional<POINT> resize;
+            bool windowChanged = false;
+            // Apply queued size changes before the next Present.
+            while (const auto displayChange = PopRTMessage()) {
+              displayChanged = true;
+              windowChanged |= displayChange->Type == DC_WINDOW_MOVE ||
+                               displayChange->Type == DC_WINDOW_RESIZE;
+              if (displayChange->Type == DC_WINDOW_RESIZE ||
+                  displayChange->Type == DC_WINDOW_MAXIMIZE) {
+                resize = displayChange->Point;
+              }
+            }
+            if (displayChanged || !dxgiFactoryIsCurrent) {
               if (!RTCheckForDisplayChanges(window)) {
                 LOG("Failed to check for display changes, will retry later",
                     MGDF_LOG_LOW);
@@ -667,21 +716,17 @@ INT32 D3DAppFramework::Run() {
             // in a fullscreen presentation, record the window
             // size so that restore to/from fullscreen works and
             // the window size is recorded for next startup
-            if (displayChange &&
-                (displayChange->Type == DC_WINDOW_MOVE ||
-                 displayChange->Type == DC_WINDOW_RESIZE) &&
-                !_rtCurrentFullScreen.FullScreen) {
+            if (windowChanged && !_rtCurrentFullScreen.FullScreen) {
               if (!::GetWindowRect(window, &_rtWindowRect)) {
                 FATALERROR(this, "GetWindowRect failed");
               }
             }
 
             // a window event may have triggered a resize event.
-            if (displayChange && (displayChange->Type == DC_WINDOW_RESIZE ||
-                                  displayChange->Type == DC_WINDOW_MAXIMIZE)) {
+            if (resize) {
               LOG("Resizing...", MGDF_LOG_MEDIUM);
-              _rtSwapDesc.Width = displayChange->Point.x;
-              _rtSwapDesc.Height = displayChange->Point.y;
+              _rtSwapDesc.Width = resize->x;
+              _rtSwapDesc.Height = resize->y;
               RTWaitForGpuIdle();
               RTOnBeforeBackBufferChange();
               RTOnResize(_rtSwapDesc.Width, _rtSwapDesc.Height);
@@ -733,20 +778,37 @@ INT32 D3DAppFramework::Run() {
             }
             if (!RTOnDraw()) _rtRenderBackend->RTClear();
 
-            HRESULT result = _rtRenderBackend->RTPresent(
-                RTVSyncEnabled() ? 1 : 0,
-                (!RTVSyncEnabled() && RTAllowTearing())
-                    ? DXGI_PRESENT_ALLOW_TEARING
-                    : 0);
+            const UINT syncInterval = RTVSyncEnabled() ? 1 : 0;
+            const UINT presentFlags = !syncInterval && RTAllowTearing()
+                                          ? DXGI_PRESENT_ALLOW_TEARING
+                                          : 0;
+            const HRESULT presentResult =
+                _rtRenderBackend->RTPresent(syncInterval, presentFlags);
             RTOnAfterPresent();
             const HRESULT frameResult = _rtRenderBackend->RTEndFrame();
-            if (SUCCEEDED(result)) result = frameResult;
-
+            RTLogDXGIMessages();
+            if (FAILED(presentResult)) {
+              LOG("RTPresent failed (HRESULT 0x"
+                      << std::hex << presentResult << ", sync interval "
+                      << std::dec << syncInterval << ", flags 0x" << std::hex
+                      << presentFlags << ")",
+                  MGDF_LOG_ERROR);
+            }
+            if (FAILED(frameResult)) {
+              LOG("RTEndFrame failed (HRESULT 0x" << std::hex << frameResult
+                                                  << ")",
+                  MGDF_LOG_ERROR);
+            }
+            const HRESULT result =
+                FAILED(presentResult) ? presentResult : frameResult;
             if (result == DXGI_ERROR_DEVICE_REMOVED ||
                 result == DXGI_ERROR_DEVICE_RESET) {
               RTPrepareToReinitD3D();
             } else if (FAILED(result)) {
-              FATALERROR(this, "Direct3d Present1 failed");
+              FATALERROR(this,
+                         (FAILED(presentResult) ? "RTPresent" : "RTEndFrame")
+                             << " failed (HRESULT 0x" << std::hex << result
+                             << ")");
             }
           }
         }
