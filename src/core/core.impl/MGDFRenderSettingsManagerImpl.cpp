@@ -400,8 +400,8 @@ void RenderSettingsManager::OnResetSwapChain(
     DXGI_SWAP_CHAIN_FULLSCREEN_DESC &fullscreenDesc, const RECT &windowSize) {
   std::lock_guard<std::mutex> lock(_mutex);
 
-  fullscreenDesc.Windowed =
-      !(_fullScreen.FullScreen && !_fullScreen.ExclusiveMode);
+  const bool exclusive = _fullScreen.FullScreen && _fullScreen.ExclusiveMode;
+  fullscreenDesc.Windowed = !exclusive;
   fullscreenDesc.Scaling = DXGI_MODE_SCALING_UNSPECIFIED;
   fullscreenDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED;
   fullscreenDesc.RefreshRate.Numerator =
@@ -422,10 +422,8 @@ void RenderSettingsManager::OnResetSwapChain(
   desc.BufferCount = 2;
   desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
   desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-  desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-  if (!_fullScreen.ExclusiveMode) {
-    desc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-  }
+  desc.Flags = exclusive ? DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH
+                         : DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
   // fullscreen exclusive always uses the primary display output
   const bool supportsHDR =
