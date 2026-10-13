@@ -204,18 +204,22 @@ bool D3DAppFramework::RTInitD3D(const HWND window) {
 
   _rtFactory = RTCreateDXGIFactory();
 
-  BOOL allowTearing = FALSE;
-  if (!_rtFactory || FAILED(_rtFactory->CheckFeatureSupport(
-                         DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing,
-                         sizeof(allowTearing)))) {
-    allowTearing = FALSE;
-  }
-  _rtAllowTearing = allowTearing == TRUE;
-
   if (!_rtRenderBackend->RTInit()) {
     return false;
   }
   _rtAdapter = _rtRenderBackend->RTGetAdapter();
+
+  ComObject<IDXGIFactory5> deviceFactory;
+  BOOL allowTearing = FALSE;
+  if (FAILED(_rtAdapter->GetParent(IID_PPV_ARGS(deviceFactory.Assign()))) ||
+      FAILED(deviceFactory->CheckFeatureSupport(
+          DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing,
+          sizeof(allowTearing)))) {
+    allowTearing = FALSE;
+  }
+  _rtAllowTearing = allowTearing == TRUE;
+  LOG("DXGI tearing support: " << (_rtAllowTearing ? "enabled" : "disabled"),
+      MGDF_LOG_LOW);
 
   if (!RTCheckForDisplayChanges(window)) {
     return false;
