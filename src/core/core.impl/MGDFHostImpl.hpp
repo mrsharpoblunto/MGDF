@@ -172,6 +172,7 @@ class Host : public IMGDFRenderHost, public IMGDFSimHost {
                                     IMGDFWebServer **server) final;
   HRESULT __stdcall GetRecorder(IMGDFRecorder **recorder) final;
   void __stdcall SetWindowTitle(const small *title) final;
+  HRESULT __stdcall GetSessionId(small *id, UINT64 *length) final;
 
  private:
   IMGDFRenderHost *RenderHost() { return static_cast<IMGDFRenderHost *>(this); }
@@ -206,6 +207,8 @@ class Host : public IMGDFRenderHost, public IMGDFSimHost {
   ComObject<Game> _game;
   ComObject<Timer> _timer;
   ComObject<RenderSettingsManager> _renderSettings;
+  // empty only if GUID creation failed; declared before _stats, which uses it
+  const std::string _sessionId;
   ComObject<StatisticsManager> _stats;
   // created by the first GetRecorder call
   std::mutex _recorderMutex;

@@ -18,9 +18,12 @@ HRESULT StringWriter::Write(const std::string &out, char *buffer,
   if (buffer == nullptr) {
     return S_OK;
   }
-  return memcpy_s(buffer, inputLength, out.data(), out.size())
-             ? E_NOT_SUFFICIENT_BUFFER
-             : S_OK;
+  // memcpy_s calls the invalid parameter handler for a short buffer
+  if (inputLength < out.size()) {
+    return E_NOT_SUFFICIENT_BUFFER;
+  }
+  memcpy_s(buffer, inputLength, out.data(), out.size());
+  return S_OK;
 }
 
 HRESULT StringWriter::Write(const std::wstring &out, wchar_t *buffer,
@@ -31,10 +34,12 @@ HRESULT StringWriter::Write(const std::wstring &out, wchar_t *buffer,
   if (buffer == nullptr) {
     return S_OK;
   }
-  return memcpy_s(buffer, inputLength * sizeof(wchar_t), out.data(),
-                  out.size() * sizeof(wchar_t))
-             ? E_NOT_SUFFICIENT_BUFFER
-             : S_OK;
+  if (inputLength < out.size()) {
+    return E_NOT_SUFFICIENT_BUFFER;
+  }
+  memcpy_s(buffer, inputLength * sizeof(wchar_t), out.data(),
+           out.size() * sizeof(wchar_t));
+  return S_OK;
 }
 
 }  // namespace core

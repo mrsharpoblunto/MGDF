@@ -2887,6 +2887,17 @@ references before acknowledging a device reset
   name
   */
   void SetWindowTitle([in] const small *title);
+
+  /**
+  Gets the session id. The host makes one id at start for each run, with or
+  without a statistics service, and sends it with each statistics upload. The
+  id is a GUID of 36 characters, without braces, for example
+  "6B29FC40-CA47-1067-B31D-00DD010662DA"
+  \param id buffer to store the id. The id has no null terminator
+  \param length the length of the buffer provided. Will be set to the length required
+  \return S_OK if the buffer was the correct length or was NULL, otherwise E_NOT_SUFFICIENT_BUFFER
+  */
+  HRESULT GetSessionId([ in, out ] small * id, [ in, out ] UINT64 * length);
 };
 
 /**

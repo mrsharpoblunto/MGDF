@@ -7,7 +7,6 @@
 #include <sstream>
 
 #include "../common/MGDFLoggerImpl.hpp"
-#include "../common/MGDFResources.hpp"
 #include "../network/MGDFNetworkManagerComponent.hpp"
 
 #if defined(_DEBUG)
@@ -25,8 +24,9 @@ namespace core {
 
 StatisticsManager::StatisticsManager(
     const std::shared_ptr<network::INetworkManagerComponent>& network,
-    const std::string& gameUid)
+    const std::string& gameUid, const std::string& sessionId)
     : _gameUid(gameUid),
+      _sessionId(sessionId),
       _network(network),
       _sessionStart(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::system_clock::now().time_since_epoch())
@@ -38,71 +38,56 @@ void StatisticsManager::SetRemoteEndpoint(const std::string& endpoint) {
   _remoteEndpoint = endpoint;
   if (_enabled) return;
 
-  GUID guid;
-  if (CoCreateGuid(&guid) == S_OK) {
-    wchar_t buffer[40] = {0};
-    const auto length = StringFromGUID2(guid, buffer, 40);
-    if (length != 0) {
-      LOG("StatisticsManager enabled", MGDF_LOG_LOW);
-      _sessionId = Resources::ToString(buffer).substr(
-          1, static_cast<size_t>(length) - 3);
-      _enabled = true;
-    }
-  }
+  LOG("StatisticsManager enabled", MGDF_LOG_LOW);
+  _enabled = true;
+  _run = true;
+  _flushThread = std::thread([this]() {
+    std::unique_lock<std::mutex> lock(_mutex);
+    while (_run) {
+      _cv.wait_for(lock, STAT_FLUSH_TIMEOUT,
+                   [this] { return !_run || _events.size() > 0; });
+      std::vector<PushStatistic> tmp(std::move(_events));
+      _events.clear();
+      lock.unlock();
 
-  if (!_enabled) {
-    LOG("StatisticsManager could create session ID, will be disabled",
-        MGDF_LOG_ERROR);
-  } else {
-    _run = true;
-    _flushThread = std::thread([this]() {
-      std::unique_lock<std::mutex> lock(_mutex);
-      while (_run) {
-        _cv.wait_for(lock, STAT_FLUSH_TIMEOUT,
-                     [this] { return !_run || _events.size() > 0; });
-        std::vector<PushStatistic> tmp(std::move(_events));
-        _events.clear();
-        lock.unlock();
-
-        if (tmp.size()) {
-          nlohmann::json root;
-          root["gameUid"] = _gameUid;
-          root["sessionId"] = _sessionId;
-          auto& streams = root["statistics"] = nlohmann::json::array();
-          for (const auto& s : tmp) {
-            auto& statistic = streams.emplace_back(nlohmann::json::object());
-            statistic["name"] = s.Name;
-            statistic["value"] = s.Value;
-            statistic["timestamp"] = static_cast<double>(s.Timestamp);
-            auto& tags = statistic["tags"] = nlohmann::json::object();
-            for (const auto& t : s.Tags) {
-              tags[t.first] = t.second;
-            }
+      if (tmp.size()) {
+        nlohmann::json root;
+        root["gameUid"] = _gameUid;
+        root["sessionId"] = _sessionId;
+        auto& streams = root["statistics"] = nlohmann::json::array();
+        for (const auto& s : tmp) {
+          auto& statistic = streams.emplace_back(nlohmann::json::object());
+          statistic["name"] = s.Name;
+          statistic["value"] = s.Value;
+          statistic["timestamp"] = static_cast<double>(s.Timestamp);
+          auto& tags = statistic["tags"] = nlohmann::json::object();
+          for (const auto& t : s.Tags) {
+            tags[t.first] = t.second;
           }
-
-          std::ostringstream requestBody;
-          requestBody << root;
-
-          const auto endpoint(_remoteEndpoint);
-          _network->CreateHttpRequest(_remoteEndpoint)
-              ->SetRequestMethod("POST")
-              ->SetRequestHeader("Content-Type", "application/json")
-              ->SetRequestBody(requestBody.str().c_str(),
-                               requestBody.str().size(), true)
-              ->SendRequest([endpoint](auto response) {
-                if (response->Code != 200) {
-                  LOG("Unable to send statistic to remote endpoint "
-                          << endpoint << ". status=" << response->Code
-                          << ", error=" << response->Error,
-                      MGDF_LOG_ERROR);
-                }
-              });
         }
 
-        lock.lock();
+        std::ostringstream requestBody;
+        requestBody << root;
+
+        const auto endpoint(_remoteEndpoint);
+        _network->CreateHttpRequest(_remoteEndpoint)
+            ->SetRequestMethod("POST")
+            ->SetRequestHeader("Content-Type", "application/json")
+            ->SetRequestBody(requestBody.str().c_str(),
+                             requestBody.str().size(), true)
+            ->SendRequest([endpoint](auto response) {
+              if (response->Code != 200) {
+                LOG("Unable to send statistic to remote endpoint "
+                        << endpoint << ". status=" << response->Code
+                        << ", error=" << response->Error,
+                    MGDF_LOG_ERROR);
+              }
+            });
       }
-    });
-  }
+
+      lock.lock();
+    }
+  });
 }
 
 StatisticsManager::~StatisticsManager() {

@@ -8,6 +8,7 @@
 #include "../common/MGDFParameterManager.hpp"
 #include "../common/MGDFPreferenceConstants.hpp"
 #include "../common/MGDFResources.hpp"
+#include "../common/MGDFStringImpl.hpp"
 #include "../common/MGDFVersionHelper.hpp"
 #include "../common/MGDFVersionInfo.hpp"
 #include "../vfs/archive/zip/ZipArchiveHandlerImpl.hpp"
@@ -28,6 +29,18 @@ static const std::string S_EMPTY("");
 
 namespace MGDF {
 namespace core {
+
+namespace {
+std::string CreateSessionId() {
+  GUID guid;
+  if (FAILED(CoCreateGuid(&guid))) return S_EMPTY;
+  wchar_t buffer[40] = {0};
+  const auto length = StringFromGUID2(guid, buffer, 40);
+  if (length == 0) return S_EMPTY;
+  // length counts the braces and the null terminator
+  return Resources::ToString(buffer).substr(1, static_cast<size_t>(length) - 3);
+}
+}  // namespace
 
 void Host::SetShutDownHandler(const ShutDownFunction handler) {
   _shutDownHandler = handler;
@@ -67,7 +80,9 @@ Host::Host(ComObject<Game> game, HostComponents &components)
       _sound(components.Sound),
       _vfs(components.VFS),
       _network(components.Network),
-      _stats(MakeCom<StatisticsManager>(components.Network, game->GetUid())),
+      _sessionId(CreateSessionId()),
+      _stats(MakeCom<StatisticsManager>(components.Network, game->GetUid(),
+                                        _sessionId)),
       _metricsServer(components.Network),
       _renderSettings(MakeCom<RenderSettingsManager>()),
       _saves(MakeCom<SaveManager>(game, components.VFS, components.Storage)),
@@ -116,6 +131,11 @@ HRESULT Host::QueryInterface(REFIID riid, void **ppvObject) {
 };
 
 HRESULT Host::Init() {
+  if (_sessionId.empty()) {
+    LOG("Unable to create the session id", MGDF_LOG_ERROR);
+    return E_FAIL;
+  }
+
   LOG("Creating Module factory...", MGDF_LOG_LOW);
   HRESULT result = ModuleFactory::TryCreate(_moduleFactory);
   if (FAILED(result)) return result;
@@ -615,6 +635,10 @@ HRESULT Host::GetRecorder(IMGDFRecorder **recorder) {
 void Host::SetWindowTitle(const char *title) {
   if (!_windowTitleHandler) return;
   _windowTitleHandler(title && *title ? title : _game->GetName());
+}
+HRESULT Host::GetSessionId(char *id, UINT64 *length) {
+  _ASSERTE(length);
+  return StringWriter::Write(_sessionId, id, length);
 }
 void Host::GetFrameFence(ID3D12Fence **fence) { _frameFence.AddRawRef(fence); }
 HRESULT Host::CreateGPUCounter(IMGDFMetric *metric,
