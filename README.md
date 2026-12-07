@@ -119,7 +119,9 @@ URL. The zip contains `log.txt` and, when available, `minidump.dmp`.
 
 Set `statisticsService` to enable the statistics endpoint. The host sends values
 that the game supplies through `IMGDFStatisticsManager`. The game owns the
-statistics controls and decides when to push values.
+statistics controls and decides when to push values. Each upload contains the
+session id that `IMGDFCommonHost::GetSessionId` returns. The host makes this id
+at start for each run, also when no statistics endpoint is set.
 
 Building packages
 -----------------

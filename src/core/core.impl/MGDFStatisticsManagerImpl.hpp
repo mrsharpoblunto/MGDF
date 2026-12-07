@@ -15,7 +15,7 @@ class StatisticsManager : public ComBase<IMGDFStatisticsManager> {
  public:
   StatisticsManager(
       const std::shared_ptr<network::INetworkManagerComponent> &network,
-      const std::string &gameUid);
+      const std::string &gameUid, const std::string &sessionId);
   virtual ~StatisticsManager();
   void __stdcall PushString(const char *name, const char *value,
                             const MGDFTags *tags) final;
@@ -40,4 +40,4 @@ class StatisticsManager : public ComBase<IMGDFStatisticsManager> {
 };
 
 }  // namespace core
-}  // namespace MGDF
+}  // namespace MGDF
