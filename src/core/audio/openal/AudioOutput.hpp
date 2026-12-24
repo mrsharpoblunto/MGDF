@@ -17,6 +17,9 @@ struct OutputBlockStart {
   int64_t PlayTime = 0;
 };
 
+// Whether a changed endpoint property needs a new endpoint stream.
+bool ChangesOutputFormat(const PROPERTYKEY &key);
+
 // time: the endpoint clock estimate for the block. through: the play time at
 // which the rendered stream ends. An endpoint that has not joined the stream
 // gets silence up to that end. A joined endpoint continues the stream: jitter

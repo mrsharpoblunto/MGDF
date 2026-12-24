@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #undef min
 #undef max
+#include <initguid.h>
+#include <mmdeviceapi.h>
 #include <vorbis/vorbisenc.h>
 
 #include <algorithm>
@@ -133,6 +135,18 @@ TEST(AudioOutputTests, NewEndpointIsSilentUntilTheStreamEnd) {
   EXPECT_EQ(1'000'000, start.PlayTime);
   const auto whole = StartOutputBlock(false, 0, 1'000'000, 240);
   EXPECT_EQ(240u, whole.Silence);
+}
+
+TEST(AudioOutputTests, OnlyAFormatChangeNeedsANewEndpointStream) {
+  EXPECT_TRUE(ChangesOutputFormat(PKEY_AudioEngine_DeviceFormat));
+  // Windows changes this property one second after a stream opens.
+  const PROPERTYKEY streamOpened{
+      {0x9855c4cd,
+       0xdf8c,
+       0x449c,
+       {0xa1, 0x81, 0x81, 0x91, 0xb6, 0x8b, 0xd0, 0x6c}},
+      0};
+  EXPECT_FALSE(ChangesOutputFormat(streamOpened));
 }
 
 TEST_F(AudioTests, SubmissionStartsARecordedVoiceAndResetsTheList) {
