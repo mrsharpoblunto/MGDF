@@ -2,6 +2,8 @@
 #undef min
 #undef max
 #include <AL/alext.h>
+// Before mmdeviceapi.h: defines PKEY_AudioEngine_DeviceFormat.
+#include <initguid.h>
 #include <audioclient.h>
 #include <avrt.h>
 #include <ksmedia.h>
@@ -157,8 +159,9 @@ class EndpointNotifications final : public ComBase<IMMNotificationClient> {
     SetEvent(_changed);
     return S_OK;
   }
-  HRESULT __stdcall OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) final {
-    SetEvent(_changed);
+  HRESULT __stdcall OnPropertyValueChanged(LPCWSTR,
+                                           const PROPERTYKEY key) final {
+    if (ChangesOutputFormat(key)) SetEvent(_changed);
     return S_OK;
   }
 
@@ -427,6 +430,11 @@ struct AudioOutput::Impl {
     if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
   }
 };
+bool ChangesOutputFormat(const PROPERTYKEY &key) {
+  // Windows also changes other properties when a stream opens. A new stream
+  // for each of these would never stop.
+  return IsEqualPropertyKey(key, PKEY_AudioEngine_DeviceFormat);
+}
 OutputBlockStart StartOutputBlock(bool joined, int64_t time, int64_t through,
                                   UINT32 frames) {
   if (joined) {
